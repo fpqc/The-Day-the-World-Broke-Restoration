@@ -1,0 +1,130 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -7861,6 +7861,25 @@
+ 	loadBootStream(bootStreamIndex, hacks);
+ 
+ 	debug(1, "Boot stream loaded successfully");
++	if (gDebugLevel == 8) {
++		for (uint i = 0; i < _streams.size(); ++i) {
++			const StreamDesc &d = _streams[i];
++			if (d.streamType != kStreamTypeScene || !d.size)
++				continue;
++			openSegmentStream(d.segmentIndex);
++			Common::SeekableSubReadStream sub(_segments[d.segmentIndex].weakStream, d.pos, d.pos + d.size);
++			Data::DataReader scan(d.pos, sub, Data::kDataFormatWindows, _runtimeVersion, false);
++			while (sub.pos() < d.size) {
++				uint32 pos = scan.tellGlobal();
++				Common::SharedPtr<Data::DataObject> obj;
++				Data::loadDataObject(_plugInRegistry.getDataLoaderRegistry(), scan, obj);
++				if (!obj || scan.tellGlobal() <= pos)
++					error("Index failed at stream %u offset %u", i+1, pos);
++				debug(8, "INDEX %u %u %u", i+1, pos, (uint32)scan.tellGlobal());
++			}
++		}
++		debug(8, "INDEX COMPLETE");
++	}
+ }
+ 
+ void Project::loadSceneFromStream(const Common::SharedPtr<Structural> &scene, uint32 streamID, const Hacks &hacks) {
+@@ -8205,7 +8224,9 @@
+ 	int numObjectsLoaded = 0;
+ 	while (stream.pos() != streamDesc.size) {
+ 		Common::SharedPtr<Data::DataObject> dataObject;
++		uint32 pos = reader.tellGlobal();
+ 		Data::loadDataObject(plugInDataLoaderRegistry, reader, dataObject);
++		debug(8, "INDEX %u %u %u", (uint)streamIndex+1, pos, (uint32)reader.tellGlobal());
+ 
+ 		if (!dataObject) {
+ 			error("Failed to load project boot data");
+--- a/engines/mtropolis/modifiers.cpp
++++ b/engines/mtropolis/modifiers.cpp
+@@ -251,6 +251,7 @@
+ }
+ 
+ VThreadState MiniscriptModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	if (_enableWhen.respondsTo(msg->getEvent())) {
+ 		Common::SharedPtr<MiniscriptThread> thread(new MiniscriptThread(runtime, msg, _program, _references, this));
+ 		runtime->getVThread().pushCoroutine<MiniscriptThread::ResumeThreadCoroutine>(thread);
+@@ -3041,6 +3042,7 @@
+ }
+ 
+ bool BooleanVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue boolValue;
+ 	if (!value.convertToType(DynamicValueTypes::kBoolean, boolValue))
+ 		return false;
+@@ -3126,6 +3128,7 @@
+ }
+ 
+ bool IntegerVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue intValue;
+ 	if (!value.convertToType(DynamicValueTypes::kInteger, intValue))
+ 		return false;
+@@ -3191,6 +3194,7 @@
+ }
+ 
+ bool IntegerRangeVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue intRangeValue;
+ 	if (!value.convertToType(DynamicValueTypes::kIntegerRange, intRangeValue))
+ 		return false;
+@@ -3300,6 +3304,7 @@
+ }
+ 
+ bool VectorVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue vectorValue;
+ 	if (!value.convertToType(DynamicValueTypes::kVector, vectorValue))
+ 		return false;
+@@ -3413,6 +3418,7 @@
+ }
+ 
+ bool PointVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue pointValue;
+ 	if (!value.convertToType(DynamicValueTypes::kPoint, pointValue))
+ 		return false;
+@@ -3527,6 +3533,7 @@
+ }
+ 
+ bool FloatingPointVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue floatValue;
+ 	if (!value.convertToType(DynamicValueTypes::kFloat, floatValue))
+ 		return false;
+@@ -3609,6 +3616,7 @@
+ }
+ 
+ bool StringVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	DynamicValue stringValue;
+ 	if (!value.convertToType(DynamicValueTypes::kString, stringValue))
+ 		return false;
+@@ -3729,6 +3737,7 @@
+ }
+ 
+ bool ObjectReferenceVariableModifierV1::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	debug(3, "Invoke %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	ObjectReferenceVariableV1Storage *storage = static_cast<ObjectReferenceVariableV1Storage *>(_storage.get());
+ 
+ 	// Somewhat tricky aspect: If this is set to another object reference variable modifier, then this will reference
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -637,6 +637,7 @@
+ }
+ 
+ void MovieElement::activate() {
++	debug(3, "Movie %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	Project *project = getRuntime()->getProject();
+ 	Common::SharedPtr<Asset> asset = project->getAssetByID(_assetID).lock();
+ 
+@@ -745,6 +746,7 @@
+ }
+ 
+ void MovieElement::deactivate() {
++	debug(3, "Movie %s %x %s", __func__, getStaticGUID(), getName().c_str());
+ 	if (_unloadSignaller) {
+ 		_unloadSignaller->removeReceiver(this);
+ 		_unloadSignaller.reset();

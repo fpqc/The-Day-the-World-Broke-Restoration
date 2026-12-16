@@ -1,0 +1,80 @@
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -331,7 +331,13 @@
+ 	bool _hasIssuedRenderWarning;
+ };
+ 
+-class TextLabelElement : public VisualElement {
++class TextLabelElement : public VisualElement, public IKeyboardEventReceiver {
++	Common::SharedPtr<KeyboardEventSignaller> _editSignaller;
++	bool _replaceOnType = false;
++
++	VThreadState asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
++	void onKeyboardEvent(Runtime *runtime, const KeyboardInputEvent &evt) override;
++
+ public:
+ 	TextLabelElement();
+ 	~TextLabelElement();
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -2003,7 +2003,8 @@
+ 		_renderedText = other._renderedText;
+ }
+ 
+-TextLabelElement::~TextLabelElement() {
++TextLabelElement::~TextLabelElement() {
++	deactivate();
+ }
+ 
+ bool TextLabelElement::isTextLabel() const {
+@@ -2105,7 +2106,49 @@
+ 	}
+ }
+ 
+-void TextLabelElement::deactivate() {
++VThreadState TextLabelElement::asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	const Event &evt = msg->getEvent();
++	if (Event(EventIDs::kElementEnableEdit, 0).respondsTo(evt)) {
++		if (!_editSignaller)
++			_editSignaller = runtime->getProject()->notifyOnKeyboardEvent(this);
++		_replaceOnType = true;
++	} else if (Event(EventIDs::kElementDisableEdit, 0).respondsTo(evt)) {
++		if (!_editSignaller)
++			return kVThreadReturn;
++		deactivate();
++	} else {
++		return VisualElement::asyncConsumeCommand(runtime, msg);
++	}
++
++	Common::SharedPtr<MessageProperties> props(new MessageProperties(evt, DynamicValue(), getSelfReference()));
++	runtime->sendMessageOnVThread(Common::SharedPtr<MessageDispatch>(new MessageDispatch(props, this, false, true, false)));
++	return kVThreadReturn;
++}
++
++void TextLabelElement::onKeyboardEvent(Runtime *runtime, const KeyboardInputEvent &evt) {
++	if (evt.getKeyEventType() != Common::EVENT_KEYDOWN)
++		return;
++	const uint16 ch = evt.getKeyState().ascii;
++	Common::String text = _replaceOnType ? Common::String() : _text;
++	if (ch == 8) {
++		if (!text.empty())
++			text.deleteLastChar();
++	} else if (ch >= 32 && ch <= 126) {
++		text += static_cast<char>(ch);
++	} else {
++		return;
++	}
++	_replaceOnType = false;
++	DynamicValue value;
++	value.setString(text);
++	scriptSetText(nullptr, value);
++}
++
++void TextLabelElement::deactivate() {
++	if (_editSignaller) {
++		_editSignaller->removeReceiver(this);
++		_editSignaller.reset();
++	}
+ }
+ 
+ void TextLabelElement::render(Window *window) {

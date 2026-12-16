@@ -1,0 +1,51 @@
+--- a/engines/mtropolis/render.cpp
++++ b/engines/mtropolis/render.cpp
+@@ -430,6 +430,22 @@
+ 	}
+ }
+ 
++// Use the immutable snapshots so the fade is independent of frame rate.
++template<typename Pixel>
++static void fadeFrame(Graphics::ManagedSurface &dst, const Graphics::ManagedSurface &src, uint32 gain) {
++	const Graphics::PixelFormat &fmt = dst.format;
++	for (int y = 0; y < dst.h; ++y) {
++		const Pixel *in = static_cast<const Pixel *>(src.getBasePtr(0, y));
++		Pixel *out = static_cast<Pixel *>(dst.getBasePtr(0, y));
++		for (int x = 0; x < dst.w; ++x) {
++			byte a, r, g, b;
++			fmt.colorToARGB(in[x], a, r, g, b);
++			out[x] = fmt.ARGBToColor(a, (r * gain + 128) >> 8, (g * gain + 128) >> 8, (b * gain + 128) >> 8);
++		}
++	}
++	dst.addDirtyRect(Common::Rect(dst.w, dst.h));
++}
++
+ static void safeCopyRectToSurface(Graphics::ManagedSurface &surface, const Graphics::ManagedSurface &srcSurface, int destX, int destY, const Common::Rect &subRect) {
+ 	if (subRect.width() == 0 || subRect.height() == 0)
+ 		return;
+@@ -457,10 +473,21 @@
+ 	case SceneTransitionTypes::kRandomDissolve:
+ 		runDissolveTransition<DissolveOrderedDitherRandomGenerator>(surface, oldFrame, newFrame, (currentTime - startTime) * 255 / duration);
+ 		break;
+-	case SceneTransitionTypes::kFade:
+-		// Fade transitions fade to black and then fade from black in the new scene
+-		warning("Fade transitions are not implemented");
+-		break;
++	case SceneTransitionTypes::kFade: {
++		const uint32 phase = (uint64(currentTime - startTime) * 512) / duration;
++		const Graphics::ManagedSurface &frame = phase < 256 ? oldFrame : newFrame;
++		const uint32 gain = phase < 256 ? 256 - phase : phase - 256;
++		if (surface.format.bytesPerPixel == 2)
++			fadeFrame<uint16>(surface, frame, gain);
++		else if (surface.format.bytesPerPixel == 4)
++			fadeFrame<uint32>(surface, frame, gain);
++		else {
++			warning("Unsupported fade pixel format");
++			safeCopyRectToSurface(surface, frame, 0, 0, Common::Rect(w, h));
++		}
++		debug(5, "Fade %u phase %u gain %u bpp %u", startTime, phase, gain, surface.format.bytesPerPixel);
++		break;
++	}
+ 	case SceneTransitionTypes::kSlide:
+ 	case SceneTransitionTypes::kPush: {
+ 			uint32 directionalOffset = 0;

@@ -1,0 +1,17 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1095,11 +1095,11 @@
+ MiniscriptInstructionOutcome MovieElement::scriptRangeWriteRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
+ 	if (attrib == "start") {
+ 		DynamicValueWriteFuncHelper<MovieElement, &MovieElement::scriptSetRangeStart, true>::create(this, result);
+-		return kMiniscriptInstructionOutcomeFailed;
++		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 	if (attrib == "end") {
+-		DynamicValueWriteFuncHelper<MovieElement, &MovieElement::scriptSetRangeStart, true>::create(this, result);
+-		return kMiniscriptInstructionOutcomeFailed;
++		DynamicValueWriteFuncHelper<MovieElement, &MovieElement::scriptSetRangeEnd, true>::create(this, result);
++		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 
+ 	return kMiniscriptInstructionOutcomeFailed;

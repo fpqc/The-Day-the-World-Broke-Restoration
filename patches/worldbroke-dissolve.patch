@@ -1,0 +1,50 @@
+--- a/engines/mtropolis/hacks.h
++++ b/engines/mtropolis/hacks.h
+@@ -61,6 +61,7 @@
+ 	uint midiVolumeScale;	// 256 = 1.0
+ 
+ 	uint32 minTransitionDuration;
++	bool worldBrokeDissolve = false;
+ 
+ 	Common::Point reportDisplaySize;	// If X or Y is non-zero, report this as the display size
+ 	Common::Point mainWindowOffset;		// Coordinate offset of the main window
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -311,6 +311,8 @@
+ 		_runtime->getHacks().minTransitionDuration = 75;
+ 
+ 	// Apply game-specific mods and hacks
++	_runtime->getHacks().worldBrokeDissolve = (_gameDescription->gameID == GID_WORLDBROKE);
++
+ 	if (_gameDescription->gameID == GID_OBSIDIAN) {
+ 		HackSuites::addObsidianQuirks(*_gameDescription, _runtime->getHacks());
+ 		HackSuites::addObsidianBugFixes(*_gameDescription, _runtime->getHacks());
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -4887,6 +4887,13 @@
+ 
+ 			if (_activeSceneTransitionEffect) {
+ 				transitionDuration = _activeSceneTransitionEffect->_duration;
++				// Match the retirement photo in Part 2 (09:25). Other presets are unmeasured.
++				if (_hacks.worldBrokeDissolve && transitionDuration == 2000 &&
++						_activeSceneTransitionEffect->_transitionType == SceneTransitionTypes::kPatternDissolve &&
++						_activeSceneTransitionEffect->_steps == 8) {
++					transitionDuration = 450;
++					debug(2, "WorldBroke dissolve start %u duration %u", _playTime, transitionDuration);
++				}
+ 
+ 				if (transitionDuration < _hacks.minTransitionDuration)
+ 					transitionDuration = _hacks.minTransitionDuration;
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -4921,6 +4921,10 @@
+ 			_sceneTransitionOldFrame.reset();
+ 			_sceneTransitionNewFrame.reset();
+ 
++			if (_hacks.worldBrokeDissolve && _activeSceneTransitionEffect &&
++					_activeSceneTransitionEffect->_transitionType == SceneTransitionTypes::kPatternDissolve)
++				debug(2, "WorldBroke dissolve end %u elapsed %u", _playTime, _playTime - _sceneTransitionStartTime);
++
+ 			_sourceSceneTransitionEffect = SceneTransitionEffect();
+ 			_destinationSceneTransitionEffect = SceneTransitionEffect();
+ 

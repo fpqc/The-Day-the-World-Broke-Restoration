@@ -1,0 +1,17 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1966,7 +1966,13 @@
+ 	return kMiniscriptInstructionOutcomeFailed;
+ }
+ 
+-void MToonElement::onPauseStateChanged() {
++void MToonElement::onPauseStateChanged() {
++	// The World Works return ride resumes a hidden, preloaded red door.
++	// Its final cel and subsequent Hide drive the steel door's Play.
++	if (!_paused && !_visible && getStaticGUID() == 0x11f59 && getName() == "reddoor(t)_mToon") {
++		debug(1, "World Works red door resumed from hidden state");
++		setVisible(getRuntime(), true);
++	}
+ 	_celStartTimeMSec = getRuntime()->getPlayTime();
+ }
+ 

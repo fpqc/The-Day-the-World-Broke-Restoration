@@ -1,0 +1,12 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -4925,7 +4925,8 @@
+ 			_destinationSceneTransitionEffect = SceneTransitionEffect();
+ 
+ 			for (const SceneStackEntry &sceneStackEntry : _sceneStack)
+-				recursiveAutoPlayMedia(sceneStackEntry.scene.get());
++				if (sceneStackEntry.scene)
++					recursiveAutoPlayMedia(sceneStackEntry.scene.get());
+ 
+ 			for (const Common::SharedPtr<SceneTransitionHooks> &hooks : _hacks.sceneTransitionHooks)
+ 				hooks->onSceneTransitionEnded(this, _activeMainScene);

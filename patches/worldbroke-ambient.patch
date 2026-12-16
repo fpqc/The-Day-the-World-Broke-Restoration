@@ -1,0 +1,13 @@
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -619,2 +619,10 @@
++	// VPVC01 ends in PodRoom. Its placeholder isn't an asset name.
++	// Use Blank's PodRoom selection explicitly, since the previous
++	// track can still belong to IronWorks after the last repair.
++	if (thread->getModifier()->getStaticGUID() == 0x10cbc9 && obj->getStaticGUID() == 0xd84434 &&
++			_evt.eventType == EventIDs::kAuthorMessage && _evt.eventInfo == 488 &&
++			payloadValue.getType() == DynamicValueTypes::kString && payloadValue.getString() == "ambient")
++		payloadValue.setString("Pod Room Amb Final.aiff");
++
+ 	Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(_evt, payloadValue, thread->getModifier()->getSelfReference()));
+ 	Common::SharedPtr<MessageDispatch> dispatch;

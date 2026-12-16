@@ -1,0 +1,28 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1205,7 +1205,11 @@
+ 	return true;
+ }
+ 
+-bool ImageElement::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++bool ImageElement::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "asset") {
++		result.setString(thread->getRuntime()->getProject()->getAssetNameByID(_assetID));
++		return true;
++	}
+ 	if (attrib == "text") {
+ 		// Obsidian accesses this on an image element in the menus, and if it fails, the "save first" warning
+ 		// prompt buttons aren't layered correctly?
+@@ -1372,7 +1376,11 @@
+ 	return true;
+ }
+ 
+-bool MToonElement::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++bool MToonElement::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "asset") {
++		result.setString(thread->getRuntime()->getProject()->getAssetNameByID(_assetID));
++		return true;
++	}
+ 	if (attrib == "cel") {
+ 		result.setInt(_cel);
+ 		return true;

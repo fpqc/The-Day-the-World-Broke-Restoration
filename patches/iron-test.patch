@@ -1,0 +1,39 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -353,7 +353,35 @@
+ 				error("Invalid replay step");
+ 			const auto &active = _runtime->getActiveMainScene();
+ 			if (_system->getMillis() - startMs >= ms && active && active->getStaticGUID() == scene) {
+-				if (x == 11000 && y == 110) {
++				if (x == 11001 && y == 424) {
++					// Load the hubcap scene with normal scene-entry handlers.
++					Common::Array<Structural *> pending;
++					pending.push_back(_runtime->getProject());
++					Common::SharedPtr<Structural> hubcapScene;
++					while (!pending.empty() && !hubcapScene) {
++						Structural *obj = pending.back();
++						pending.pop_back();
++						for (const auto &child : obj->getChildren()) {
++							if (child->getStaticGUID() == 0xdca9e2)
++								hubcapScene = child;
++							pending.push_back(child.get());
++						}
++					}
++					if (!hubcapScene)
++						error("Missing IW03SS");
++					debug(1, "TEST IW03SS");
++					_runtime->addSceneStateTransition(HighLevelSceneTransition(hubcapScene, HighLevelSceneTransition::kTypeChangeToScene, false, false));
++				} else if (x >= 12000 && x < 12544) {
++					debug(1, "TEST press %d %d", x - 12000, y);
++					_runtime->onMouseMove(x - 12000, y);
++					_runtime->onMouseDown(x - 12000, y, MTropolis::Actions::kMouseButtonLeft);
++				} else if (x >= 13000 && x < 13544) {
++					debug(1, "TEST drag %d %d", x - 13000, y);
++					_runtime->onMouseMove(x - 13000, y);
++				} else if (x >= 14000 && x < 14544) {
++					debug(1, "TEST release %d %d", x - 14000, y);
++					_runtime->onMouseUp(x - 14000, y, MTropolis::Actions::kMouseButtonLeft);
++				} else if (x == 11000 && y == 110) {
+ 					// Component test only. Deliver the tuneup8 Scene Ended notification
+ 					// to the real Ekit behavior without changing any variables.
+ 					Common::Array<Structural *> pending;

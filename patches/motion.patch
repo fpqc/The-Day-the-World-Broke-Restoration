@@ -1,0 +1,92 @@
+--- a/engines/mtropolis/modifiers.h
++++ b/engines/mtropolis/modifiers.h
+@@ -509,6 +509,11 @@
+ 		kDirectionFlagLeft = 8,
+ 	};
+ 
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void startSlide(Runtime *runtime);
++	void advanceSlide(Runtime *runtime);
++	void notifyMotion(Runtime *runtime, uint32 event);
++	Common::Point _layout, _from, _to;
+ 	void startRandomBounce(Runtime *runtime);
+ 	void runRandomBounce(Runtime *runtime);
+ 
+--- a/engines/mtropolis/modifiers.cpp
++++ b/engines/mtropolis/modifiers.cpp
+@@ -1218,6 +1218,8 @@
+ 		if (!_scheduledEvent) {
+ 			if (_motionType == kMotionTypeRandomBounce)
+ 				startRandomBounce(runtime);
++			else if (_motionType == kMotionTypeIntoScene || _motionType == kMotionTypeOutOfScene)
++				startSlide(runtime);
+ 			else {
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+ 				if (Debugger *debugger = runtime->debugGetDebugger())
+@@ -1238,6 +1240,66 @@
+ 	if (_scheduledEvent) {
+ 		_scheduledEvent->cancel();
+ 		_scheduledEvent.reset();
++	}
++}
++
++void SimpleMotionModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	Structural *owner = findStructuralOwner();
++	if (owner && owner->isElement() && static_cast<Element *>(owner)->isVisual()) {
++		const Common::Rect &r = static_cast<VisualElement *>(owner)->getRelativeRect();
++		_layout = Common::Point(r.left, r.top);
++	}
++}
++
++void SimpleMotionModifier::notifyMotion(Runtime *runtime, uint32 event) {
++	Common::SharedPtr<MessageProperties> props(new MessageProperties(Event(static_cast<EventIDs::EventID>(event), 0), DynamicValue(), getSelfReference()));
++	Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(props, findStructuralOwner(), true, true, false));
++	runtime->queueMessage(dispatch);
++}
++
++void SimpleMotionModifier::startSlide(Runtime *runtime) {
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return;
++	VisualElement *v = static_cast<VisualElement *>(owner);
++	const Common::Rect r = v->getRelativeRect();
++	const Common::Point abs = v->getGlobalPosition();
++	uint16 w, h;
++	runtime->getDisplayResolution(w, h);
++	_from = _to = Common::Point(r.left, r.top);
++	const bool into = _motionType == kMotionTypeIntoScene;
++	Common::Point edge = _from;
++	if (_directionFlags & (kDirectionFlagUp | kDirectionFlagDown))
++		edge.y += ((!!(_directionFlags & kDirectionFlagUp) == into) ? h : -r.height()) - abs.y;
++	if (_directionFlags & (kDirectionFlagLeft | kDirectionFlagRight))
++		edge.x += ((!!(_directionFlags & kDirectionFlagLeft) == into) ? w : -r.width()) - abs.x;
++	if (into) {
++		_to = _layout;
++		if (_from == _layout)
++			_from = edge;
++	} else
++		_to = edge;
++	debug(3, "Slide %x from %d,%d to %d,%d", getStaticGUID(), _from.x, _from.y, _to.x, _to.y);
++	_lastTickTime = runtime->getPlayTime();
++	notifyMotion(runtime, EventIDs::kMotionStarted);
++	_scheduledEvent = runtime->getScheduler().scheduleMethod<SimpleMotionModifier, &SimpleMotionModifier::advanceSlide>(_lastTickTime + 1, this);
++}
++
++void SimpleMotionModifier::advanceSlide(Runtime *runtime) {
++	_scheduledEvent.reset();
++	VisualElement *v = static_cast<VisualElement *>(findStructuralOwner());
++	const uint64 now = runtime->getPlayTime();
++	const int32 steps = _steps ? _steps : 1;
++	const int32 step = _delayMSecTimes4800 ? MIN<uint64>(steps, (now - _lastTickTime) * 4800 / _delayMSecTimes4800) : steps;
++	const Common::Rect r = v->getRelativeRect();
++	auto *task = runtime->getVThread().pushTask("VisualElement::offsetTranslateTask", v, &VisualElement::offsetTranslateTask);
++	task->dx = _from.x + (_to.x - _from.x) * step / steps - r.left;
++	task->dy = _from.y + (_to.y - _from.y) * step / steps - r.top;
++	if (step == steps)
++		notifyMotion(runtime, EventIDs::kMotionEnded);
++	else {
++		uint64 next = _lastTickTime + (static_cast<uint64>(step + 1) * _delayMSecTimes4800 + 4799) / 4800;
++		_scheduledEvent = runtime->getScheduler().scheduleMethod<SimpleMotionModifier, &SimpleMotionModifier::advanceSlide>(next, this);
+ 	}
+ }
+ 

@@ -1,0 +1,73 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -9042,35 +9042,41 @@
+ 	};
+ 
+ 	CORO_BEGIN_FUNCTION
+-		CORO_IF(Event(EventIDs::kElementShow, 0).respondsTo(params->msg->getEvent()))
+-			if (!params->self->_visible) {
+-				params->self->_visible = true;
+-				params->runtime->setSceneGraphDirty();
+-			}
+-
+-			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kElementShow, 0), DynamicValue(), params->self->getSelfReference()));
+-			Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(msgProps, params->self, false, true, false));
+-
+-			CORO_CALL(Runtime::SendMessageOnVThreadCoroutine, params->runtime, dispatch);
+-
+-			CORO_RETURN;
+-		CORO_ELSE_IF(Event(EventIDs::kElementHide, 0).respondsTo(params->msg->getEvent()))
+-			if (params->self->_visible) {
+-				params->self->_visible = false;
+-
+-				if (params->self->_hooks)
+-					params->self->_hooks->onHidden(params->self, params->self->_visible);
+-
+-				params->runtime->setSceneGraphDirty();
+-			}
+-
+-			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kElementHide, 0), DynamicValue(), params->self->getSelfReference()));
+-			Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(msgProps, params->self, false, true, false));
+-
+-			CORO_CALL(Runtime::SendMessageOnVThreadCoroutine, params->runtime, dispatch);
+-
+-			CORO_RETURN;
+-		CORO_END_IF
++		CORO_IF(Event(EventIDs::kElementShow, 0).respondsTo(params->msg->getEvent()))
++			CORO_IF(params->self->_visible)
++				CORO_RETURN;
++			CORO_END_IF
++			{
++				params->self->_visible = true;
++				params->runtime->setSceneGraphDirty();
++			}
++
++			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kElementShow, 0), DynamicValue(), params->self->getSelfReference()));
++			Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(msgProps, params->self, false, true, false));
++
++			CORO_CALL(Runtime::SendMessageOnVThreadCoroutine, params->runtime, dispatch);
++
++			CORO_RETURN;
++		CORO_ELSE_IF(Event(EventIDs::kElementHide, 0).respondsTo(params->msg->getEvent()))
++			CORO_IF(!params->self->_visible)
++				CORO_RETURN;
++			CORO_END_IF
++			{
++				params->self->_visible = false;
++
++				if (params->self->_hooks)
++					params->self->_hooks->onHidden(params->self, params->self->_visible);
++
++				params->runtime->setSceneGraphDirty();
++			}
++
++			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kElementHide, 0), DynamicValue(), params->self->getSelfReference()));
++			Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(msgProps, params->self, false, true, false));
++
++			CORO_CALL(Runtime::SendMessageOnVThreadCoroutine, params->runtime, dispatch);
++
++			CORO_RETURN;
++		CORO_END_IF
+ 
+ 		CORO_CALL(Element::ElementConsumeCommandCoroutine, params->self, params->runtime, params->msg);
+ 	CORO_END_FUNCTION

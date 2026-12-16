@@ -1,0 +1,61 @@
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -285,7 +285,8 @@
+ 
+ 	void playMedia(Runtime *runtime, Project *project) override;
+ 	MiniscriptInstructionOutcome scriptSetRate(MiniscriptThread *thread, const DynamicValue &value);
+-	MiniscriptInstructionOutcome scriptSetCel(MiniscriptThread *thread, const DynamicValue &value);
++	MiniscriptInstructionOutcome scriptSetCel(MiniscriptThread *thread, const DynamicValue &value);
++	MiniscriptInstructionOutcome scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetRange(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetRangeStart(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetRangeEnd(MiniscriptThread *thread, const DynamicValue &value);
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1399,7 +1399,45 @@
+ 	return VisualElement::readAttribute(thread, result, attrib);
+ }
+ 
+-MiniscriptInstructionOutcome MToonElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++MiniscriptInstructionOutcome MToonElement::scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value) {
++	DynamicValue name = value.dereference();
++	Project *project = thread->getRuntime()->getProject();
++	uint32 id = 0;
++	if (name.getType() != DynamicValueTypes::kString || !project->getAssetIDByName(name.getString(), id))
++		return kMiniscriptInstructionOutcomeFailed;
++	if (id == _assetID && _cachedMToon)
++		return kMiniscriptInstructionOutcomeContinue;
++
++	Common::Array<Common::SharedPtr<Asset> > held;
++	Common::SharedPtr<Asset> asset = project->getAssetByID(id).lock();
++	if (!asset) {
++		project->forceLoadAsset(id, held);
++		asset = project->getAssetByID(id).lock();
++	}
++	if (!asset || asset->getAssetType() != kAssetTypeMToon)
++		return kMiniscriptInstructionOutcomeFailed;
++	uint flags = 0;
++	auto media = static_cast<MToonAsset *>(asset.get())->loadAndCacheMToon(getRuntime(), flags);
++	if (!media || media->getMetadata()->frames.empty())
++		return kMiniscriptInstructionOutcomeFailed;
++	_assetID = id;
++	_cachedMToon = media;
++	_metadata = media->getMetadata();
++	_playRange = IntRange(1, _metadata->frames.size());
++	_renderSurface.reset();
++	_renderedFrame = 0;
++	_cel = 1;
++	_celStartTimeMSec = getRuntime()->getPlayTime();
++	_contentsDirty = true;
++	debug(3, "mToon asset %x -> %s", getStaticGUID(), name.getString().c_str());
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome MToonElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "asset") {
++		DynamicValueWriteFuncHelper<MToonElement, &MToonElement::scriptSetAsset, true>::create(this, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
+ 	if (attrib == "cel") {
+ 		DynamicValueWriteFuncHelper<MToonElement, &MToonElement::scriptSetCel, true>::create(this, result);
+ 		return kMiniscriptInstructionOutcomeContinue;

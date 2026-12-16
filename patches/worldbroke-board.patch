@@ -1,0 +1,21 @@
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -93,8 +93,17 @@
+ void MiniscriptReferences::linkInternalReferences(ObjectLinkingScope *scope) {
+ 	// Resolve using name lookups since there are some known cases where the GUID is broken
+ 	// e.g. "bArriveFromCutScene" in "Set bArriveFromCutScene on PE" in Obsidian
+-	for (Common::Array<LocalRef>::iterator it = _localRefs.begin(), itEnd = _localRefs.end(); it != itEnd; ++it)
++	for (Common::Array<LocalRef>::iterator it = _localRefs.begin(), itEnd = _localRefs.end(); it != itEnd; ++it) {
+ 		it->resolution = scope->resolve(it->guid, it->name, false);
++		// World Broke's Sculpture Garden button alias names "goal" but
++		// carries the GUID of "x goal". Require both garden variables.
++		if (it->guid == 0x3ead4 && it->name == "goal" && !it->resolution.expired() &&
++				it->resolution.lock() == scope->resolve("x goal", true).lock()) {
++			Common::SharedPtr<RuntimeObject> goal = scope->resolve(0xb70e8).lock();
++			if (goal && goal == scope->resolve("goal", true).lock())
++				it->resolution = goal;
++		}
++	}
+ 
+ 	for (Common::Array<GlobalRef>::iterator it = _globalRefs.begin(), itEnd = _globalRefs.end(); it != itEnd; ++it)
+ 		it->resolution = scope->resolve(it->guid, "", true);

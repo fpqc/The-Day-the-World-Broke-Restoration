@@ -1,0 +1,23 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -339,6 +339,8 @@
+ 		actions = ConfMan.get("mtropolis_replay");
+ 	if (ConfMan.hasKey("mtropolis_seed"))
+ 		_runtime->getRandom()->setSeed(ConfMan.getInt("mtropolis_seed"));
++	uint32 captureMs = 0;
++	const bool capture = ConfMan.hasKey("mtropolis_capture") && ConfMan.getBool("mtropolis_capture");
+ 	uint32 startMs = _system->getMillis();
+ 	int heldX = -1, heldY = -1;
+ 	while (!shouldQuit()) {
+@@ -367,6 +369,11 @@
+ 			break;
+ 
+ 		_runtime->drawFrame();
++		if (capture && _system->getMillis() - startMs >= captureMs) {
++			debug(1, "CAPTURE %u", captureMs);
++			_system->saveScreenshot();
++			captureMs += 1000;
++		}
+ 		_system->delayMillis(10);
+ 	}
+ 

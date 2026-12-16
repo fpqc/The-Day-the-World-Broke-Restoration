@@ -1,0 +1,46 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -353,24 +353,25 @@
+ 				error("Invalid replay step");
+ 			const auto &active = _runtime->getActiveMainScene();
+ 			if (_system->getMillis() - startMs >= ms && active && active->getStaticGUID() == scene) {
+-				if (x == 11001 && y == 424) {
+-					// Load the hubcap scene with normal scene-entry handlers.
+-					Common::Array<Structural *> pending;
+-					pending.push_back(_runtime->getProject());
+-					Common::SharedPtr<Structural> hubcapScene;
+-					while (!pending.empty() && !hubcapScene) {
+-						Structural *obj = pending.back();
+-						pending.pop_back();
+-						for (const auto &child : obj->getChildren()) {
+-							if (child->getStaticGUID() == 0xdca9e2)
+-								hubcapScene = child;
+-							pending.push_back(child.get());
+-						}
+-					}
+-					if (!hubcapScene)
+-						error("Missing IW03SS");
+-					debug(1, "TEST IW03SS");
+-					_runtime->addSceneStateTransition(HighLevelSceneTransition(hubcapScene, HighLevelSceneTransition::kTypeChangeToScene, false, false));
++				if (x == 11001 && (y == 424 || y == 1023 || y == 1022)) {
++					const uint32 destination = y == 424 ? 0xdca9e2 : (y == 1023 ? 0xe04b3 : 0x34398);
++					// Load a fixture scene with normal scene-entry handlers.
++					Common::Array<Structural *> pending;
++					pending.push_back(_runtime->getProject());
++					Common::SharedPtr<Structural> fixtureScene;
++					while (!pending.empty() && !fixtureScene) {
++						Structural *obj = pending.back();
++						pending.pop_back();
++						for (const auto &child : obj->getChildren()) {
++							if (child->getStaticGUID() == destination)
++								fixtureScene = child;
++							pending.push_back(child.get());
++						}
++					}
++					if (!fixtureScene)
++						error("Missing fixture scene");
++					debug(1, "TEST %s", y == 424 ? "IW03SS" : "SH02EE");
++					_runtime->addSceneStateTransition(HighLevelSceneTransition(fixtureScene, HighLevelSceneTransition::kTypeChangeToScene, false, false));
+ 				} else if (x >= 12000 && x < 12544) {
+ 					debug(1, "TEST press %d %d", x - 12000, y);
+ 					_runtime->onMouseMove(x - 12000, y);

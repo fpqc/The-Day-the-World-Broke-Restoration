@@ -1,0 +1,13 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -2434,6 +2434,10 @@
+ 		return false;
+ 
+ 	_paused = ((data.soundFlags & Data::SoundElement::kPaused) != 0);
++	// Loading a scene for a script lookup also registers its sound receivers.
++	// Unpaused sounds start via the active scene's autoplay Play command.
++	// Initially paused sounds retain their ability to start on Unpause.
++	_shouldPlayIfNotPaused = _paused;
+ 	_loop = ((data.soundFlags & Data::SoundElement::kLoop) != 0);
+ 	_leftVolume = data.leftVolume;
+ 	_rightVolume = data.rightVolume;

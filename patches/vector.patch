@@ -1,0 +1,49 @@
+--- a/engines/mtropolis/miniscript.h
++++ b/engines/mtropolis/miniscript.h
+@@ -301,7 +301,9 @@
+ 		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
+ 	};
+ 
+-	class VectorCreate : public UnimplementedInstruction {
++	class VectorCreate : public MiniscriptInstruction {
++	public:
++		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
+ 	};
+ 
+ 	class GetChild : public MiniscriptInstruction {
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -1374,6 +1374,33 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++MiniscriptInstructionOutcome VectorCreate::execute(MiniscriptThread *thread) const {
++	if (thread->getStackSize() < 2) {
++		thread->error("Stack underflow");
++		return kMiniscriptInstructionOutcomeFailed;
++	}
++
++	double args[2];
++	for (uint i = 0; i < 2; ++i) {
++		MiniscriptInstructionOutcome outcome = thread->dereferenceRValue(i);
++		if (outcome != kMiniscriptInstructionOutcomeContinue)
++			return outcome;
++		const DynamicValue &v = thread->getStackValueFromTop(i).value;
++		if (v.getType() == DynamicValueTypes::kFloat)
++			args[i] = v.getFloat();
++		else if (v.getType() == DynamicValueTypes::kInteger)
++			args[i] = v.getInt();
++		else {
++			thread->error("Expected numeric angle and magnitude");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++	}
++
++	thread->getStackValueFromTop(1).value.setVector(AngleMagVector::createDegrees(args[1], args[0]));
++	thread->popValues(1);
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
+ MiniscriptInstructionOutcome RangeCreate::execute(MiniscriptThread *thread) const {
+ 	if (thread->getStackSize() < 2) {
+ 		thread->error("Stack underflow");

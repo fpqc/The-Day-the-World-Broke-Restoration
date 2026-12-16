@@ -1,0 +1,45 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include "common/config-manager.h"
+ #include "common/debug.h"
++#include "common/random.h"
+ #include "common/events.h"
+ #include "common/file.h"
+ #include "common/macresman.h"
+@@ -333,8 +334,34 @@
+ 	}
+ 
+ 
++	Common::String actions;
++	if (ConfMan.hasKey("mtropolis_replay"))
++		actions = ConfMan.get("mtropolis_replay");
++	if (ConfMan.hasKey("mtropolis_seed"))
++		_runtime->getRandom()->setSeed(ConfMan.getInt("mtropolis_seed"));
++	uint32 startMs = _system->getMillis();
++	int heldX = -1, heldY = -1;
+ 	while (!shouldQuit()) {
+ 		handleEvents();
++		if (heldX >= 0) {
++			_runtime->onMouseUp(heldX, heldY, MTropolis::Actions::kMouseButtonLeft);
++			heldX = -1;
++		} else if (!actions.empty()) {
++			uint ms, scene;
++			int x, y;
++			if (sscanf(actions.c_str(), "%u,%x,%d,%d", &ms, &scene, &x, &y) != 4 || x < 0 || y < 0)
++				error("Invalid replay step");
++			const auto &active = _runtime->getActiveMainScene();
++			if (_system->getMillis() - startMs >= ms && active && active->getStaticGUID() == scene) {
++				debug(1, "REPLAY %x click %d %d", scene, x, y);
++				_runtime->onMouseMove(x, y);
++				_runtime->onMouseDown(x, y, MTropolis::Actions::kMouseButtonLeft);
++				heldX = x;
++				heldY = y;
++				size_t sep = actions.find(';');
++				actions = sep == Common::String::npos ? Common::String() : actions.substr(sep + 1);
++			}
++		}
+ 
+ 		if (!_runtime->runFrame())
+ 			break;

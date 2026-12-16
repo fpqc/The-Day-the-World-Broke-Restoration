@@ -1,0 +1,156 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -293,7 +293,20 @@
+ 	_runtime->switchDisplayMode(selectedMode, fakeMode);
+ 	_runtime->setDisplayResolution(preferredWidth, preferredHeight);
+ 
+-	initGraphics(preferredWidth, preferredHeight, &modePixelFormats[selectedMode]);
++	// Keep the project in its native indexed format. Only the final
++	// presentation surface needs true color for a smooth crossfade.
++	const bool requested = _gameDescription->gameID == GID_WORLDBROKE &&
++			selectedMode == kColorDepthMode8Bit && ConfMan.hasKey("worldbroke_linear") &&
++			ConfMan.getBool("worldbroke_linear");
++	ColorDepthMode output = selectedMode;
++	if (requested) {
++		if (haveCloseMode[kColorDepthMode32Bit] && modePixelFormats[kColorDepthMode32Bit].bytesPerPixel == 4)
++			output = kColorDepthMode32Bit;
++		else if (haveCloseMode[kColorDepthMode16Bit])
++			output = kColorDepthMode16Bit;
++	}
++	initGraphics(preferredWidth, preferredHeight, &modePixelFormats[output]);
++	debug(2, "WorldBroke presentation %d bytes, linear requested %d", _system->getScreenFormat().bytesPerPixel, requested);
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+ 	if (ConfMan.getBool("mtropolis_debug_at_start")) {
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -4962,7 +4962,7 @@
+ 				_mainWindow.lock()->getSurface()->copyFrom(*_sceneTransitionNewFrame);
+ 
+ 			if (_activeSceneTransitionEffect && _activeSceneTransitionEffect->_transitionType == SceneTransitionTypes::kFade &&
+-					_realDisplayMode <= kColorDepthMode8Bit)
++					_realDisplayMode <= kColorDepthMode8Bit && _system->getScreenFormat().bytesPerPixel == 1)
+ 				g_system->getPaletteManager()->setPalette(_globalPalette.getPalette(), 0, 256);
+ 
+ 			_sceneTransitionOldFrame.reset();
+@@ -5046,7 +5046,70 @@
+ 	}
+ };
+ 
++// sRGB transfer function with a 16-bit linear intermediate. Table
++// construction is independent of the game's two changing palettes.
++struct WorldBrokeTransfer {
++	uint16 decode[256];
++	byte encode[65536];
++
++	WorldBrokeTransfer() {
++		for (uint i = 0; i < 256; ++i) {
++			const double c = i / 255.0;
++			decode[i] = uint16(65535 * (c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)) + 0.5);
++		}
++		for (uint i = 0; i < 65536; ++i) {
++			const double l = i / 65535.0;
++			encode[i] = byte(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1.0 / 2.4) - 0.055) + 0.5);
++		}
++	}
++
++	byte mix(byte a, byte b, uint weight) const {
++		return encode[(decode[a] * (256 - weight) + decode[b] * weight + 128) >> 8];
++	}
++};
++
++static void presentIndexed(OSystem *system, const Graphics::ManagedSurface &surface,
++		const Common::Rect &src, int left, int top, const byte *palette,
++		const Graphics::ManagedSurface *old, const byte *oldPalette, uint weight) {
++	const Graphics::PixelFormat fmt = system->getScreenFormat();
++	Common::Array<uint32> pixels;
++	pixels.resize(src.width() * src.height());
++	uint32 rgb[256];
++	for (int i = 0; i < 256; ++i)
++		rgb[i] = fmt.RGBToColor(palette[i * 3], palette[i * 3 + 1], palette[i * 3 + 2]);
++	uint32 *dst = &pixels[0];
++	for (int y = src.top; y < src.bottom; ++y) {
++		const byte *next = static_cast<const byte *>(surface.getBasePtr(src.left, y));
++		if (old) {
++			static const WorldBrokeTransfer transfer;
++			const byte *prev = static_cast<const byte *>(old->getBasePtr(src.left, y));
++			for (int x = 0; x < src.width(); ++x) {
++				const byte *a = oldPalette + 3 * prev[x];
++				const byte *b = palette + 3 * next[x];
++				*dst++ = fmt.RGBToColor(transfer.mix(a[0], b[0], weight),
++						transfer.mix(a[1], b[1], weight), transfer.mix(a[2], b[2], weight));
++			}
++		} else {
++			for (int x = 0; x < src.width(); ++x)
++				*dst++ = rgb[next[x]];
++		}
++	}
++	if (fmt.bytesPerPixel == 2) {
++		for (uint i = 0; i < pixels.size(); ++i) {
++			const uint16 value = uint16(pixels[i]);
++			memcpy(reinterpret_cast<byte *>(&pixels[0]) + 2 * i, &value, 2);
++		}
++	}
++	system->copyRectToScreen(&pixels[0], src.width() * fmt.bytesPerPixel, left, top, src.width(), src.height());
++}
++
+ void Runtime::drawFrame() {
++	const bool presentRGB = _hacks.worldBrokeDissolve && _realDisplayMode == kColorDepthMode8Bit &&
++			_system->getScreenFormat().bytesPerPixel > 1;
++	byte faded[Palette::kNumColors * 3];
++	const byte *displayPalette = _globalPalette.getPalette();
++	const Window *blendWindow = nullptr;
++	uint weight = 0;
+ 	int width = _system->getWidth();
+ 	int height = _system->getHeight();
+ 
+@@ -5068,12 +5131,19 @@
+ 					const uint32 phase = uint64(_playTime - _sceneTransitionStartTime) * 512 / (_sceneTransitionEndTime - _sceneTransitionStartTime);
+ 					const uint32 gain = phase < 256 ? 256 - phase : phase - 256;
+ 					const byte *src = (phase < 256 ? _outgoingPalette : _globalPalette).getPalette();
+-					byte colors[Palette::kNumColors * 3];
++					byte (&colors)[Palette::kNumColors * 3] = faded;
+ 					for (uint i = 0; i < sizeof(colors); ++i)
+ 						colors[i] = (src[i] * gain + 128) >> 8;
+ 					mainWindow->getSurface()->copyFrom(phase < 256 ? *_sceneTransitionOldFrame : *_sceneTransitionNewFrame);
+-					g_system->getPaletteManager()->setPalette(colors, 0, 256);
++					if (presentRGB)
++						displayPalette = faded;
++					else
++						g_system->getPaletteManager()->setPalette(colors, 0, 256);
+ 					debug(5, "Indexed fade %u phase %u gain %u", _sceneTransitionStartTime, phase, gain);
++				} else if (presentRGB && _activeSceneTransitionEffect->_transitionType == SceneTransitionTypes::kPatternDissolve) {
++					blendWindow = mainWindow.get();
++					weight = uint64(_playTime - _sceneTransitionStartTime) * 256 / (_sceneTransitionEndTime - _sceneTransitionStartTime);
++					debug(4, "Linear dissolve %u weight %u", _sceneTransitionStartTime, weight);
+ 				} else {
+ 					Render::renderSceneTransition(this, mainWindow.get(), *_activeSceneTransitionEffect, _sceneTransitionStartTime, _sceneTransitionEndTime, _playTime, *_sceneTransitionOldFrame, *_sceneTransitionNewFrame);
+ 				}
+@@ -5154,6 +5224,14 @@
+ 		if (destLeft >= destRight || destTop >= destBottom || destLeft >= width || destTop >= height || destRight <= 0 || destBottom <= 0)
+ 			continue;
+ 
++		if (presentRGB && surface.format.bytesPerPixel == 1) {
++			const bool blend = blendWindow == &window;
++			presentIndexed(_system, blend ? *_sceneTransitionNewFrame : surface,
++					Common::Rect(srcLeft, srcTop, srcLeft + destRight - destLeft, srcTop + destBottom - destTop),
++					destLeft, destTop, displayPalette, blend ? _sceneTransitionOldFrame.get() : nullptr,
++					_outgoingPalette.getPalette(), weight);
++			continue;
++		}
+ 		_system->copyRectToScreen(surface.getBasePtr(srcLeft, srcTop), surface.pitch, destLeft, destTop, destRight - destLeft, destBottom - destTop);
+ 	}
+ 
+@@ -7116,8 +7194,10 @@
+ }
+ 
+ void Runtime::setGlobalPalette(const Palette &palette) {
+-	if (_realDisplayMode <= kColorDepthMode8Bit)
+-		g_system->getPaletteManager()->setPalette(palette.getPalette(), 0, 256);
++	if (_realDisplayMode <= kColorDepthMode8Bit) {
++		if (_system->getScreenFormat().bytesPerPixel == 1)
++			g_system->getPaletteManager()->setPalette(palette.getPalette(), 0, 256);
++	}
+ 	else
+ 		setSceneGraphDirty();
+ 

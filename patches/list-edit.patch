@@ -1,0 +1,45 @@
+--- a/engines/mtropolis/plugin/standard.cpp
++++ b/engines/mtropolis/plugin/standard.cpp
+@@ -1111,8 +1111,40 @@
+ 	return VariableModifier::writeRefAttribute(thread, writeProxy, attrib);
+ }
+ 
+-MiniscriptInstructionOutcome ListVariableModifier::writeRefAttributeIndexed(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib, const DynamicValue &index) {
+-	ListVariableStorage *storage = static_cast<ListVariableStorage *>(_storage.get());
++// Delay changes until assignment so failed RHS evaluation leaves the list intact.
++struct ListInsert : DynamicValueWriteDiscardHelper {
++	static MiniscriptInstructionOutcome write(MiniscriptThread *, const DynamicValue &value, void *objectRef, uintptr index) {
++		DynamicList *list = static_cast<DynamicList *>(objectRef);
++		const size_t size = list->getSize();
++		// Append first for the list's normal type conversion and validation.
++		if (index > size || !list->setAtIndex(size, value))
++			return kMiniscriptInstructionOutcomeFailed;
++		DynamicValue converted;
++		list->getAtIndex(size, converted);
++		for (size_t i = size; i > index; --i) {
++			DynamicValue item;
++			list->getAtIndex(i - 1, item);
++			list->setAtIndex(i, item);
++		}
++		list->setAtIndex(index, converted);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++};
++
++MiniscriptInstructionOutcome ListVariableModifier::writeRefAttributeIndexed(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib, const DynamicValue &index) {
++	ListVariableStorage *storage = static_cast<ListVariableStorage *>(_storage.get());
++
++	if (attrib == "insert") {
++		size_t pos = 0;
++		if ((index.getType() != DynamicValueTypes::kInteger && index.getType() != DynamicValueTypes::kFloat)
++				|| !DynamicList::dynamicValueToIndex(pos, index))
++			return kMiniscriptInstructionOutcomeFailed;
++		writeProxy.containerList = storage->_list;
++		writeProxy.pod.objectRef = storage->_list.get();
++		writeProxy.pod.ptrOrOffset = pos;
++		writeProxy.pod.ifc = DynamicValueWriteInterfaceGlue<ListInsert>::getInstance();
++		return kMiniscriptInstructionOutcomeContinue;
++	}
+ 
+ 	if (attrib == "value") {
+ 		size_t realIndex = 0;

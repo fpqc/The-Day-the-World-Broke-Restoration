@@ -1,0 +1,38 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -10100,6 +10100,16 @@
+ 		return true;
+ 	}
+ 
++	// Behavior children are addressable even when message propagation is off.
++	if (isBehavior()) {
++		for (const auto &child : getChildContainer()->getModifiers()) {
++			if (caseInsensitiveEqual(child->getName(), attrib)) {
++				result.setObject(child->getSelfReference());
++				return true;
++			}
++		}
++	}
++
+ 	return false;
+ }
+ 
+@@ -10110,6 +10120,18 @@
+ 	} else if (attrib == "name") {
+ 		DynamicValueWriteStringHelper::create(&_name, writeProxy);
+ 		return kMiniscriptInstructionOutcomeContinue;
++	}
++
++	if (isBehavior()) {
++		for (const auto &child : getChildContainer()->getModifiers()) {
++			if (caseInsensitiveEqual(child->getName(), attrib)) {
++				if (child->isVariable())
++					writeProxy = static_cast<VariableModifier *>(child.get())->createWriteProxy();
++				else
++					DynamicValueWriteObjectHelper::create(child.get(), writeProxy);
++				return kMiniscriptInstructionOutcomeContinue;
++			}
++		}
+ 	}
+ 
+ 	return RuntimeObject::writeRefAttribute(thread, writeProxy, attrib);

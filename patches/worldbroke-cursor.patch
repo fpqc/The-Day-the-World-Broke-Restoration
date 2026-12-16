@@ -1,0 +1,18 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -3139,6 +3139,15 @@
+ }
+ 
+ MiniscriptInstructionOutcome WorldManagerInterface::setCursor(MiniscriptThread *thread, const DynamicValue &value) {
++	// WorldBroke's "PE->set wm.cursorelement to none" encodes true.
++	// Do not coerce booleans in other scripts or projects.
++	if (thread->getRuntime()->getHacks().worldBrokeDissolve &&
++			thread->getModifier()->getStaticGUID() == 0xddbe0a &&
++			value.getType() == DynamicValueTypes::kBoolean && value.getBool()) {
++		thread->getRuntime()->setCursorElement(Common::WeakPtr<VisualElement>());
++		debug(4, "WorldBroke cursor element cleared by ddbe0a");
++		return kMiniscriptInstructionOutcomeContinue;
++	}
+ 	switch (value.getType())
+ 	{
+ 	case DynamicValueTypes::kNull:

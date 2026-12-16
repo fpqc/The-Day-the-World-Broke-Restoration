@@ -1,0 +1,53 @@
+--- a/engines/mtropolis/runtime.h
++++ b/engines/mtropolis/runtime.h
+@@ -1663,7 +1663,8 @@
+ 	void setModifierCursorOverride(uint32 cursorID);
+ 	void clearModifierCursorOverride();
+ 	void forceCursorRefreshOnce();
+-	void setAutoResetCursor(bool enabled);
++	void setAutoResetCursor(bool enabled);
++	void setAutoSharedScene(bool enabled) { _sharedSceneWasSetExplicitly = !enabled; }
+ 
+ 	uint getMultiClickCount() const;
+ 
+@@ -2138,7 +2139,8 @@
+ private:
+ 	MiniscriptInstructionOutcome setCurrentScene(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome setRefreshCursor(MiniscriptThread *thread, const DynamicValue &value);
+-	MiniscriptInstructionOutcome setAutoResetCursor(MiniscriptThread *thread, const DynamicValue &value);
++	MiniscriptInstructionOutcome setAutoResetCursor(MiniscriptThread *thread, const DynamicValue &value);
++	MiniscriptInstructionOutcome setAutoSharedScene(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome setWinSndBufferSize(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome setCursor(MiniscriptThread *thread, const DynamicValue &value);
+ 
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -3014,7 +3014,10 @@
+ 		DynamicValueWriteFuncHelper<WorldManagerInterface, &WorldManagerInterface::setRefreshCursor, true>::create(this, result);
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	} else if (attrib == "autoresetcursor") {
+-		DynamicValueWriteFuncHelper<WorldManagerInterface, &WorldManagerInterface::setAutoResetCursor, true>::create(this, result);
++		DynamicValueWriteFuncHelper<WorldManagerInterface, &WorldManagerInterface::setAutoResetCursor, true>::create(this, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	} else if (attrib == "autosharedscene") {
++		DynamicValueWriteFuncHelper<WorldManagerInterface, &WorldManagerInterface::setAutoSharedScene, true>::create(this, result);
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	} else if (attrib == "winsndbuffersize") {
+ 		DynamicValueWriteFuncHelper<WorldManagerInterface, &WorldManagerInterface::setWinSndBufferSize, true>::create(this, result);
+@@ -3094,7 +3097,15 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
+-MiniscriptInstructionOutcome WorldManagerInterface::setAutoResetCursor(MiniscriptThread *thread, const DynamicValue &value) {
++MiniscriptInstructionOutcome WorldManagerInterface::setAutoSharedScene(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() != DynamicValueTypes::kBoolean)
++		return kMiniscriptInstructionOutcomeFailed;
++
++	thread->getRuntime()->setAutoSharedScene(value.getBool());
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome WorldManagerInterface::setAutoResetCursor(MiniscriptThread *thread, const DynamicValue &value) {
+ 	if (value.getType() != DynamicValueTypes::kBoolean)
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 

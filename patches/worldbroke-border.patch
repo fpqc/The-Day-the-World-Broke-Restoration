@@ -1,0 +1,19 @@
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -637,4 +637,16 @@
+ 	thread->popValues(2);
+ 
++	// BM03WWPush disables the bar on entry. Its back hotspot returns
++	// to BM03WW without the matching enable. Restore the ordinary room
++	// controls alongside that room's back button, never inside the puzzle.
++	if (_evt.eventType == EventIDs::kAuthorMessage && _evt.eventInfo == 113 &&
++			thread->getModifier()->getStaticGUID() == 0xdbf01a && obj->isStructural() &&
++			obj->getStaticGUID() == 0xeebdf && thread->getRuntime()->getActiveMainScene() &&
++			thread->getRuntime()->getActiveMainScene()->getStaticGUID() == 0xdbd7d6) {
++		Common::SharedPtr<MessageProperties> enable(new MessageProperties(Event(EventIDs::kAuthorMessage, 340),
++				DynamicValue(), thread->getModifier()->getSelfReference()));
++		thread->getRuntime()->queueMessage(Common::SharedPtr<MessageDispatch>(new MessageDispatch(
++				enable, static_cast<Structural *>(obj.get()), true, true, true)));
++	}
+ 	if (_messageFlags.immediate) {
+ 		thread->getRuntime()->sendMessageOnVThread(dispatch);

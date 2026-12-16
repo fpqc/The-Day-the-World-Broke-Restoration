@@ -1,0 +1,27 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -353,11 +353,19 @@
+ 				error("Invalid replay step");
+ 			const auto &active = _runtime->getActiveMainScene();
+ 			if (_system->getMillis() - startMs >= ms && active && active->getStaticGUID() == scene) {
+-				debug(1, "REPLAY %x click %d %d", scene, x, y);
+-				_runtime->onMouseMove(x, y);
+-				_runtime->onMouseDown(x, y, MTropolis::Actions::kMouseButtonLeft);
+-				heldX = x;
+-				heldY = y;
++				if (x >= 10000 && x < 10128) {
++					int ch = x - 10000;
++					Common::KeyState key(static_cast<Common::KeyCode>(ch), ch, 0);
++					debug(1, "REPLAY %x key %d", scene, ch);
++					_runtime->onKeyboardEvent(Common::EVENT_KEYDOWN, false, key);
++					_runtime->onKeyboardEvent(Common::EVENT_KEYUP, false, key);
++				} else {
++					debug(1, "REPLAY %x click %d %d", scene, x, y);
++					_runtime->onMouseMove(x, y);
++					_runtime->onMouseDown(x, y, MTropolis::Actions::kMouseButtonLeft);
++					heldX = x;
++					heldY = y;
++				}
+ 				size_t sep = actions.find(';');
+ 				actions = sep == Common::String::npos ? Common::String() : actions.substr(sep + 1);
+ 			}

@@ -1,0 +1,14 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -6522,5 +6522,11 @@
+ 	Event evt;
+ 	if (data.targetVisibility) {
++		// World Works PD03EE explicitly selects one of two overlapping keys
++		// during Parent Enabled. A later default Show undoes that selection.
++		if ((data.element->getStaticGUID() == 0x16a42 && data.element->getName() == "1 Key") ||
++		    (data.element->getStaticGUID() == 0x84f03 && data.element->getName() == "1 Alternate Key"))
++			return kVThreadReturn;
++
+ 		if (data.element->isVisibleByDefault() == false || data.element->isVisible())
+ 			return kVThreadReturn;
+ 

@@ -1,0 +1,50 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -6344,6 +6344,8 @@
+ 
+ 		for (size_t ri = 0; ri < _sceneStack.size(); ri++) {
+ 			const SceneStackEntry &sceneStackEntry = _sceneStack[_sceneStack.size() - 1 - ri];
++			if (!sceneStackEntry.scene)
++				continue;
+ 			recursiveFindMouseCollision(tracked, bestSceneStack, bestLayer, bestDirect, sceneStackEntry.scene.get(), _sceneStack.size() - 1 - ri, _cachedMousePosition.x, _cachedMousePosition.y, kMouseInteractivityTestMouseClick);
+ 		}
+ 
+@@ -6420,6 +6422,8 @@
+ 	if (_numMouseBlockers == 0) {
+ 		for (size_t ri = 0; ri < _sceneStack.size(); ri++) {
+ 			const SceneStackEntry &sceneStackEntry = _sceneStack[_sceneStack.size() - 1 - ri];
++			if (!sceneStackEntry.scene)
++				continue;
+ 			recursiveFindMouseCollision(collisionItem, bestSceneStack, bestLayer, bestDirect, sceneStackEntry.scene.get(), _sceneStack.size() - 1 - ri, data.x, data.y, kMouseInteractivityTestAnything);
+ 		}
+ 	}
+@@ -6592,7 +6596,8 @@
+ 
+ void Runtime::getScenesInRenderOrder(Common::Array<Structural*> &scenes) const {
+ 	for (Common::Array<SceneStackEntry>::const_iterator it = _sceneStack.begin(), itEnd = _sceneStack.end(); it != itEnd; ++it) {
+-		scenes.push_back(it->scene.get());
++		if (it->scene)
++			scenes.push_back(it->scene.get());
+ 	}
+ }
+ 
+@@ -6824,7 +6829,8 @@
+ 
+ 	Common::Array<ColliderInfo> collisionObjects;
+ 	for (size_t i = 0; i < _sceneStack.size(); i++)
+-		recursiveFindColliders(_sceneStack[i].scene.get(), i, collisionObjects, 0, 0, true);
++		if (_sceneStack[i].scene)
++			recursiveFindColliders(_sceneStack[i].scene.get(), i, collisionObjects, 0, 0, true);
+ 
+ 	Common::sort(collisionObjects.begin(), collisionObjects.end(), sortColliderPredicate);
+ 
+@@ -7450,7 +7456,8 @@
+ void Runtime::getSceneStack(Common::Array<Common::SharedPtr<Structural> >& sceneStack) const {
+ 	sceneStack.clear();
+ 	for (const SceneStackEntry &stackEntry : _sceneStack)
+-		sceneStack.push_back(stackEntry.scene);
++		if (stackEntry.scene)
++			sceneStack.push_back(stackEntry.scene);
+ }
+ 
+ bool Runtime::mustDraw() const {

@@ -1,0 +1,18 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1239,6 +1239,15 @@
+ 	_assetID = id;
+ 	_contentsDirty = true;
+ 	debug(3, "Image asset %x -> %s", getStaticGUID(), name.getString().c_str());
++	// World Broke: both tube scenes start with a hidden placeholder.
++	// Play2FrUP assigns the generated mask. Keep the placeholder hidden
++	// until that assignment succeeds, then let the ordinary mouse handler run.
++	const auto &scene = getRuntime()->getActiveMainScene();
++	if (scene && getName() == "Mask" &&
++			((scene->getStaticGUID() == 0x3c429 && getStaticGUID() == 0x3993f) ||
++			 (scene->getStaticGUID() == 0x3507a && getStaticGUID() == 0x39b88))) {
++		setVisible(getRuntime(), true);
++	}
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 

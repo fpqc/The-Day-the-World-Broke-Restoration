@@ -1,0 +1,74 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1298,30 +1298,47 @@
+ 
+ 		if (inkMode == VisualElementRenderProperties::kInkModeBackgroundMatte || inkMode == VisualElementRenderProperties::kInkModeBackgroundTransparent) {
+ 			const ColorRGB8 transColorRGB8 = _renderProps.getBackColor();
+-			uint32 transColor = 0;
+-			if (optimized->format.bytesPerPixel == 1) {
+-				// Indexed blits compare source indices, not packed RGB.
+-				if (_cachedImage->getOriginalColorDepth() == kColorDepthMode1Bit) {
+-					transColor = transColorRGB8 == ColorRGB8(0, 0, 0) ? 1 : 0;
+-				} else {
+-					const Palette *palette = getPalette().get();
+-					if (!palette)
+-						palette = &getRuntime()->getGlobalPalette();
+-					const byte *rgb = palette->getPalette();
+-					for (uint i = 0; i < Palette::kNumColors; ++i, rgb += 3) {
+-						if (transColorRGB8 == ColorRGB8(rgb[0], rgb[1], rgb[2])) {
+-							transColor = i;
+-							break;
+-						}
+-					}
+-				}
+-			} else {
+-				transColor = optimized->format.ARGBToColor(0, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
+-				if (transColor == 0)
+-					transColor = optimized->format.ARGBToColor(255, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
+-			}
+-
+-			window->getSurface()->transBlitFrom(*optimized, srcRect, destRect, transColor, false, alpha);
++			Graphics::ManagedSurface keyed;
++			const Graphics::ManagedSurface *source = optimized.get();
++			uint32 transColor = 0;
++			if (optimized->format.bytesPerPixel == 1) {
++				// Indexed blits compare source indices, not packed RGB.
++				if (_cachedImage->getOriginalColorDepth() == kColorDepthMode1Bit) {
++					transColor = transColorRGB8 == ColorRGB8(0, 0, 0) ? 1 : 0;
++				} else {
++					const Palette *palette = getPalette().get();
++					if (!palette)
++						palette = &getRuntime()->getGlobalPalette();
++					const byte *rgb = palette->getPalette();
++					// A Windows palette can contain duplicate colors. The blitter
++					// compares one index, while the project specifies an RGB key.
++					byte map[Palette::kNumColors];
++					uint matches = 0;
++					for (uint i = 0; i < Palette::kNumColors; ++i, rgb += 3) {
++						map[i] = i;
++						if (transColorRGB8 == ColorRGB8(rgb[0], rgb[1], rgb[2])) {
++							if (!matches++)
++								transColor = i;
++							map[i] = transColor;
++						}
++					}
++					if (matches > 1) {
++						keyed.copyFrom(*optimized);
++						for (int y = 0; y < keyed.h; ++y) {
++							byte *row = static_cast<byte *>(keyed.getBasePtr(0, y));
++							for (int x = 0; x < keyed.w; ++x)
++								row[x] = map[row[x]];
++						}
++						source = &keyed;
++					}
++				}
++			} else {
++				transColor = optimized->format.ARGBToColor(0, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
++				if (transColor == 0)
++					transColor = optimized->format.ARGBToColor(255, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
++			}
++
++			window->getSurface()->transBlitFrom(*source, srcRect, destRect, transColor, false, alpha);
+ 		} else if (inkMode == VisualElementRenderProperties::kInkModeDefault || inkMode == VisualElementRenderProperties::kInkModeCopy) {
+ 			if (alpha != 255) {
+ 				warning("Alpha fade was applied to a default or copy image, this isn't supported yet");

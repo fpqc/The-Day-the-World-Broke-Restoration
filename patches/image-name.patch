@@ -1,0 +1,51 @@
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -194,7 +194,8 @@
+ 	ImageElement();
+ 	~ImageElement();
+ 
+-	bool load(ElementLoaderContext &context, const Data::ImageElement &data);
++	bool load(ElementLoaderContext &context, const Data::ImageElement &data);
++	MiniscriptInstructionOutcome scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value);
+ 
+ 	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
+ 	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) override;
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1216,7 +1216,35 @@
+ 	return VisualElement::readAttribute(thread, result, attrib);
+ }
+ 
+-MiniscriptInstructionOutcome ImageElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) {
++MiniscriptInstructionOutcome ImageElement::scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value) {
++	DynamicValue name = value.dereference();
++	Project *project = thread->getRuntime()->getProject();
++	uint32 id = 0;
++	if (name.getType() != DynamicValueTypes::kString || !project->getAssetIDByName(name.getString(), id))
++		return kMiniscriptInstructionOutcomeFailed;
++	Common::Array<Common::SharedPtr<Asset> > held;
++	Common::SharedPtr<Asset> asset = project->getAssetByID(id).lock();
++	if (!asset) {
++		project->forceLoadAsset(id, held);
++		asset = project->getAssetByID(id).lock();
++	}
++	if (!asset || asset->getAssetType() != kAssetTypeImage)
++		return kMiniscriptInstructionOutcomeFailed;
++	auto image = static_cast<ImageAsset *>(asset.get())->loadAndCacheImage(getRuntime());
++	if (!image)
++		return kMiniscriptInstructionOutcomeFailed;
++	_cachedImage = image;
++	_assetID = id;
++	_contentsDirty = true;
++	debug(3, "Image asset %x -> %s", getStaticGUID(), name.getString().c_str());
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome ImageElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) {
++	if (attrib == "asset") {
++		DynamicValueWriteFuncHelper<ImageElement, &ImageElement::scriptSetAsset, true>::create(this, writeProxy);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
+ 	if (attrib == "text") {
+ 		DynamicValueWriteStringHelper::create(&_text, writeProxy);
+ 		return kMiniscriptInstructionOutcomeContinue;

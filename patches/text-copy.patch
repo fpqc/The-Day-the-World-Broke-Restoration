@@ -1,0 +1,36 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -29,7 +29,8 @@
+ #include "graphics/macgui/macfontmanager.h"
+ #include "graphics/fontman.h"
+ #include "graphics/font.h"
+-#include "graphics/managed_surface.h"
++#include "graphics/managed_surface.h"
++#include "graphics/palette.h"
+ 
+ #include "mtropolis/assets.h"
+ #include "mtropolis/audio_player.h"
+@@ -2256,8 +2257,21 @@
+ 	Common::Rect destRect(_cachedAbsoluteOrigin.x, _cachedAbsoluteOrigin.y, _cachedAbsoluteOrigin.x + _rect.width(), _cachedAbsoluteOrigin.y + _rect.height());
+ 
+ 	// TODO: Need to handle more modes
+-	const ColorRGB8 &color = _renderProps.getForeColor();
+-	const uint8 drawPalette[2 * 3] = {
++	if (_renderProps.getInkMode() == VisualElementRenderProperties::kInkModeCopy) {
++		// Copy ink paints the full field, including the area outside glyphs.
++		const ColorRGB8 &bg = _renderProps.getBackColor();
++		uint32 pixel;
++		if (target->format.bytesPerPixel == 1) {
++			const Graphics::Palette palette(getRuntime()->getGlobalPalette().getPalette(), Palette::kNumColors);
++			pixel = palette.findBestColor(bg.r, bg.g, bg.b);
++		} else {
++			pixel = target->format.RGBToColor(bg.r, bg.g, bg.b);
++		}
++		target->fillRect(destRect, pixel);
++	}
++
++	const ColorRGB8 &color = _renderProps.getForeColor();
++	const uint8 drawPalette[2 * 3] = {
+ 		0, 0, 0,
+ 		color.r, color.g, color.b
+ 	};

@@ -1,0 +1,16 @@
+{
+  "file": "TDTWB2.MPX",
+  "size": 663745644,
+  "stream": 1035,
+  "scene": "TheShop/SH02EE/MN15",
+  "modifier": "10c09d",
+  "event": 805,
+  "pc": 56,
+  "offset": 605863379,
+  "original": 1,
+  "fixed": 0,
+  "sha256": [
+    "7ecf629540a95a97000d44fa6aca991ab605ea2e317d046e4dcc7c1a797842ef",
+    "b8dc265e26891a270560668a13ac526fe27b90cbf03458fa4edb429a2565d1a5"
+  ]
+}

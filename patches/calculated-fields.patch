@@ -1,0 +1,111 @@
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -333,7 +333,9 @@
+ 
+ class TextLabelElement : public VisualElement, public IKeyboardEventReceiver {
+ 	Common::SharedPtr<KeyboardEventSignaller> _editSignaller;
+-	bool _replaceOnType = false;
++	bool _replaceOnType = false;
++	Common::String _fieldTemplate;
++	void updateCalculatedFields();
+ 
+ 	VThreadState asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
+ 	void onKeyboardEvent(Runtime *runtime, const KeyboardInputEvent &evt) override;
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1995,7 +1995,7 @@
+ 
+ TextLabelElement::TextLabelElement(const TextLabelElement &other)
+-	: VisualElement(other), _cacheBitmap(other._cacheBitmap), _needsRender(other._needsRender), _isBitmap(other._isBitmap)
++	: VisualElement(other), _fieldTemplate(other._fieldTemplate), _cacheBitmap(other._cacheBitmap), _needsRender(other._needsRender), _isBitmap(other._isBitmap)
+ 	, _assetID(other._assetID), _text(other._text), _macFontID(other._macFontID), _fontFamilyName(other._fontFamilyName)
+ 	, _size(other._size), _alignment(other._alignment), _styleFlags(other._styleFlags), _macFormattingSpans(other._macFormattingSpans)
+ 	, _renderedText(nullptr) {
+ 
+@@ -2101,13 +2101,61 @@
+ 	} else {
+ 		_needsRender = true;
+ 		_isBitmap = false;
+-		_text = textAsset->getString();
++		_text = textAsset->getString();
++		_fieldTemplate = _text;
++		updateCalculatedFields();
+ 		_macFormattingSpans = textAsset->getMacFormattingSpans();
+ 	}
+ }
+ 
+-VThreadState TextLabelElement::asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
+-	const Event &evt = msg->getEvent();
++// The authored template survives each refresh. Inserted text is literal.
++void TextLabelElement::updateCalculatedFields() {
++	if (_isBitmap || _fieldTemplate.find('<') == Common::String::npos)
++		return;
++	Common::String result;
++	for (uint i = 0; i < _fieldTemplate.size();) {
++		if (_fieldTemplate[i] != '<') {
++			result += _fieldTemplate[i++];
++			continue;
++		}
++		const uint end = _fieldTemplate.find('>', i + 1);
++		if (end == Common::String::npos) {
++			result += _fieldTemplate.substr(i);
++			break;
++		}
++		const Common::String name = _fieldTemplate.substr(i + 1, end - i - 1);
++		DynamicValue value;
++		bool found = false;
++		for (Structural *scope = this; scope && !found; scope = scope->getParent()) {
++			for (const auto &mod : scope->getModifiers()) {
++				if (mod->isVariable() && mod->getName().equalsIgnoreCase(name)) {
++					static_cast<VariableModifier *>(mod.get())->varGetValue(value);
++					found = true;
++					break;
++				}
++			}
++		}
++		if (value.getType() == DynamicValueTypes::kString)
++			result += value.getString();
++		else if (value.getType() == DynamicValueTypes::kInteger)
++			result += Common::String::format("%d", value.getInt());
++		else {
++			warning("Unsupported calculated field <%s> on %x", name.c_str(), getStaticGUID());
++			result += _fieldTemplate.substr(i, end - i + 1);
++		}
++		i = end + 1;
++	}
++	if (_text != result) {
++		_text = result;
++		_needsRender = true;
++		_contentsDirty = true;
++	}
++}
++
++VThreadState TextLabelElement::asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	const Event &evt = msg->getEvent();
++	if (Event(EventIDs::kElementUpdatedCalculated, 0).respondsTo(evt)) {
++		updateCalculatedFields();
++	} else if (Event(EventIDs::kElementEnableEdit, 0).respondsTo(evt)) {
+-	if (Event(EventIDs::kElementEnableEdit, 0).respondsTo(evt)) {
+ 		if (!_editSignaller)
+ 			_editSignaller = runtime->getProject()->notifyOnKeyboardEvent(this);
+@@ -2248,7 +2297,7 @@
+ 				size_t lineCommitted = 0;
+ 				bool prevWasWhitespace = true;
+ 				for (size_t i = 0; i <= lineStr.size(); i++) {
+-					bool isWhitespace = (i == lineStr.size() || lineStr[i] < ' ');
++					bool isWhitespace = (i == lineStr.size() || static_cast<byte>(lineStr[i]) <= ' ');
+ 
+ 					if (isWhitespace) {
+ 						if (!prevWasWhitespace) {
+@@ -2366,8 +2415,9 @@
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 	}
+ 
+-	_text = value.getString();
+-	_needsRender = true;
++	_fieldTemplate.clear();
++	_text = value.getString();
++	_needsRender = true;
+ 	_isBitmap = false;
+ 	_contentsDirty = true;
+ 	_macFormattingSpans.clear();

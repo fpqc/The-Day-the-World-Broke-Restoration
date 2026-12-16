@@ -1,0 +1,23 @@
+--- a/engines/mtropolis/plugin/standard.cpp
++++ b/engines/mtropolis/plugin/standard.cpp
+@@ -836,7 +836,19 @@
+ }
+ 
+ MiniscriptInstructionOutcome ObjectReferenceVariableModifier::ObjectWriteInterface::write(MiniscriptThread *thread, const DynamicValue &value, void *objectRef, uintptr ptrOrOffset) {
+-	return static_cast<ObjectReferenceVariableModifier *>(objectRef)->scriptSetObject(thread, value);
++	auto *ref = static_cast<ObjectReferenceVariableModifier *>(objectRef);
++	if (value.getType() == DynamicValueTypes::kObject || value.getType() == DynamicValueTypes::kNull)
++		return ref->scriptSetObject(thread, value);
++
++	// A scalar assignment to ref.object writes through to the addressed variable.
++	ref->resolve(thread->getRuntime());
++	auto *storage = static_cast<ObjectReferenceVariableStorage *>(ref->_storage.get());
++	Common::SharedPtr<RuntimeObject> target = storage->_object.object.lock();
++	if (target && target->isModifier() && static_cast<Modifier *>(target.get())->isVariable()) {
++		if (static_cast<VariableModifier *>(target.get())->varSetValue(thread, value))
++			return kMiniscriptInstructionOutcomeContinue;
++	}
++	return kMiniscriptInstructionOutcomeFailed;
+ }
+ 
+ MiniscriptInstructionOutcome ObjectReferenceVariableModifier::ObjectWriteInterface::refAttrib(MiniscriptThread *thread, DynamicValueWriteProxy &proxy, void *objectRef, uintptr ptrOrOffset, const Common::String &attrib) {

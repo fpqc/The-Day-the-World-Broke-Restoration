@@ -1,0 +1,47 @@
+--- a/engines/mtropolis/runtime.h
++++ b/engines/mtropolis/runtime.h
+@@ -2020,4 +2020,5 @@
+ 
+ 	Palette _globalPalette;
++	Palette _outgoingPalette;
+ 
+ 	Common::SharedPtr<SubtitleRenderer> _subtitleRenderer;
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -4919,4 +4919,8 @@
+ 				_mainWindow.lock()->getSurface()->copyFrom(*_sceneTransitionNewFrame);
+ 
++			if (_activeSceneTransitionEffect && _activeSceneTransitionEffect->_transitionType == SceneTransitionTypes::kFade &&
++					_realDisplayMode <= kColorDepthMode8Bit)
++				g_system->getPaletteManager()->setPalette(_globalPalette.getPalette(), 0, 256);
++
+ 			_sceneTransitionOldFrame.reset();
+ 			_sceneTransitionNewFrame.reset();
+@@ -5010,5 +5014,20 @@
+ 			if (_sceneTransitionState == kSceneTransitionStateTransitioning) {
+ 				assert(_activeSceneTransitionEffect != nullptr);
+-				Render::renderSceneTransition(this, mainWindow.get(), *_activeSceneTransitionEffect, _sceneTransitionStartTime, _sceneTransitionEndTime, _playTime, *_sceneTransitionOldFrame, *_sceneTransitionNewFrame);
++				if (_activeSceneTransitionEffect->_transitionType == SceneTransitionTypes::kFade &&
++						mainWindow->getSurface()->format.bytesPerPixel == 1) {
++					// Indexed frames need their own palettes. Only change the displayed
++					// colors, leaving the project's palette intact for media and scripts.
++					const uint32 phase = uint64(_playTime - _sceneTransitionStartTime) * 512 / (_sceneTransitionEndTime - _sceneTransitionStartTime);
++					const uint32 gain = phase < 256 ? 256 - phase : phase - 256;
++					const byte *src = (phase < 256 ? _outgoingPalette : _globalPalette).getPalette();
++					byte colors[Palette::kNumColors * 3];
++					for (uint i = 0; i < sizeof(colors); ++i)
++						colors[i] = (src[i] * gain + 128) >> 8;
++					mainWindow->getSurface()->copyFrom(phase < 256 ? *_sceneTransitionOldFrame : *_sceneTransitionNewFrame);
++					g_system->getPaletteManager()->setPalette(colors, 0, 256);
++					debug(5, "Indexed fade %u phase %u gain %u", _sceneTransitionStartTime, phase, gain);
++				} else {
++					Render::renderSceneTransition(this, mainWindow.get(), *_activeSceneTransitionEffect, _sceneTransitionStartTime, _sceneTransitionEndTime, _playTime, *_sceneTransitionOldFrame, *_sceneTransitionNewFrame);
++				}
+ 				needToRenderSubtitles = true;
+ 			} else {
+@@ -5491,4 +5510,5 @@
+ 
+ 	// Scene transitions have to be set up by the destination scene
++	_outgoingPalette = _globalPalette;
+ 	_sceneTransitionState = kSceneTransitionStateWaitingForDraw;
+ 	_activeSceneTransitionEffect = nullptr;

@@ -1,0 +1,12 @@
+--- a/engines/mtropolis/modifiers.cpp
++++ b/engines/mtropolis/modifiers.cpp
+@@ -3045,7 +3045,8 @@
+ 	if (!value.convertToType(DynamicValueTypes::kBoolean, boolValue))
+ 		return false;
+ 
+-	static_cast<BooleanVariableStorage *>(_storage.get())->_value = boolValue.getBool();
++	static_cast<BooleanVariableStorage *>(_storage.get())->_value = boolValue.getBool();
++	debug(3, "BOOL %x %s=%d", getStaticGUID(), getName().c_str(), (int)boolValue.getBool());
+ 
+ 	return true;
+ }

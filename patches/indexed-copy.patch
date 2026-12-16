@@ -1,0 +1,38 @@
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -224,6 +224,9 @@
+ 	uint32 _assetID;
+ 
+ 	Common::SharedPtr<CachedImage> _cachedImage;
++	Common::SharedPtr<Graphics::ManagedSurface> _indexedImage;
++	uint32 _indexedAssetID = 0;
++	byte _indexedPalette[256 * 3] = {};
+ 
+ 	Common::String _text;	// ...???
+ };
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1302,6 +1302,23 @@
+ 		Common::Rect srcRect(optimized->w, optimized->h);
+ 		Common::Rect destRect(_cachedAbsoluteOrigin.x, _cachedAbsoluteOrigin.y, _cachedAbsoluteOrigin.x + _rect.width(), _cachedAbsoluteOrigin.y + _rect.height());
+ 
++		// Copy blits to an indexed window need pixel indices, not packed RGB bytes.
++		if (optimized->format.bytesPerPixel > 1 && window->getSurface()->format.bytesPerPixel == 1 &&
++				(inkMode == VisualElementRenderProperties::kInkModeDefault || inkMode == VisualElementRenderProperties::kInkModeCopy)) {
++			const byte *rgb = getRuntime()->getGlobalPalette().getPalette();
++			if (!_indexedImage || _indexedAssetID != _assetID || memcmp(rgb, _indexedPalette, sizeof(_indexedPalette))) {
++				Graphics::Surface *indices = optimized->rawSurface().convertTo(Graphics::PixelFormat::createFormatCLUT8(),
++						nullptr, 0, rgb, Palette::kNumColors, Graphics::kDitherNaive);
++				_indexedImage.reset(new Graphics::ManagedSurface());
++				_indexedImage->copyFrom(*indices);
++				indices->free();
++				delete indices;
++				memcpy(_indexedPalette, rgb, sizeof(_indexedPalette));
++				_indexedAssetID = _assetID;
++			}
++			optimized = _indexedImage;
++		}
++
+ 		if (optimized->format.bytesPerPixel == 1) {
+ 			// FIXME: Pass palette to blit functions instead
+ 			if (_cachedImage->getOriginalColorDepth() == kColorDepthMode1Bit) {

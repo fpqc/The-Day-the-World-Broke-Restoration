@@ -1,0 +1,20 @@
+--- a/engines/mtropolis/detection_tables.h
++++ b/engines/mtropolis/detection_tables.h
+@@ -1146,7 +1146,7 @@
+ 	  // Published by Houghton Mifflin Interactive, 1997
+ 		{
+ 			"worldbroke",
+-			MetaEngineDetection::GAME_NOT_IMPLEMENTED,
++			nullptr,
+ 			{
+ 				{ "TDTWB.EXE", 0, "ead983d2002f2b7b18da7f2f173fd425", 757760 },
+ 			 	{ "TDTWB1.MPL", 0, "18d48974dbaff13829addbd47a5c374b", 5883239 },
+@@ -1155,7 +1155,7 @@
+ 			},
+ 			Common::EN_ANY,
+ 			Common::kPlatformWindows,
+-			ADGF_UNSUPPORTED,
++			ADGF_NO_FLAGS,
+ 			GUIO0()
+ 		},
+ 		GID_WORLDBROKE,

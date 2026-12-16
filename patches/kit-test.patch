@@ -1,0 +1,33 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -353,7 +353,29 @@
+ 				error("Invalid replay step");
+ 			const auto &active = _runtime->getActiveMainScene();
+ 			if (_system->getMillis() - startMs >= ms && active && active->getStaticGUID() == scene) {
+-				if (x >= 10000 && x < 10128) {
++				if (x == 11000 && y == 110) {
++					// Component test only. Deliver the tuneup8 Scene Ended notification
++					// to the real Ekit behavior without changing any variables.
++					Common::Array<Structural *> pending;
++					pending.push_back(_runtime->getProject());
++					Structural *kit = nullptr;
++					while (!pending.empty()) {
++						Structural *obj = pending.back();
++						pending.pop_back();
++						if (obj->getStaticGUID() == 0x3cbed7) {
++							kit = obj;
++							break;
++						}
++						for (const auto &child : obj->getChildren())
++							pending.push_back(child.get());
++					}
++					if (!kit)
++						error("Ekit fixture requires GlobalAssets");
++					debug(1, "TEST EkitFound to %x", kit->getStaticGUID());
++					Common::SharedPtr<MessageProperties> props(new MessageProperties(
++						Event(EventIDs::kAuthorMessage, 110), DynamicValue(), active->getSelfReference()));
++					_runtime->queueMessage(Common::SharedPtr<MessageDispatch>(new MessageDispatch(props, kit, false, true, false)));
++				} else if (x >= 10000 && x < 10128) {
+ 					int ch = x - 10000;
+ 					Common::KeyState key(static_cast<Common::KeyCode>(ch), ch, 0);
+ 					debug(1, "REPLAY %x key %d", scene, ch);

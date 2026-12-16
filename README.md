@@ -1,0 +1,63 @@
+# The Day the World Broke - Restoration
+
+Unofficial restoration of the English Windows adventure from 1997. The player is a modified ScummVM mTropolis build. This is an independent project. Please report problems here, including the last room, action and version. Do not attach game files or private saves to public issues.
+
+[Download a release](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/latest)
+
+Download **one compatible player** and **tdtwb-game-data.zip**. Extract the data archive only once per installation. It includes the Manny correction. Keep the five files inside the game folder together. Do not run the original TDTWB.EXE. The executable is used for game identification. Back up saves before upgrades. Stock ScummVM does not contain these restoration changes.
+
+## Windows x64
+
+Extract tdtwb-win64.zip into a writable directory. Extract tdtwb-game-data.zip into the resulting tdtwb-win64 folder. Check that game/TDTWB2.MPX is directly under that folder. Open **Play.cmd** for the original patterned dissolve or **Play-Smooth.cmd** for linear-light crossfades. Both use the same saves folder. No external runtime or WSL is needed. If using original media instead, see [Windows installation and build instructions](WINDOWS.md).
+
+## Linux x86-64
+
+### Flatpak
+
+Install Flatpak and enable Flathub for the Freedesktop 25.08 runtime. Run the following from the downloads folder. Extract into a fresh directory. The launcher uses only the app's own data area.
+
+```sh
+flatpak install --user ./tdtwb-x86_64.flatpak
+mkdir -p ~/.var/app/io.github.fpqc.WorldBroke/data/worldbroke
+unzip tdtwb-game-data.zip -d ~/.var/app/io.github.fpqc.WorldBroke/data/worldbroke
+flatpak run io.github.fpqc.WorldBroke check
+flatpak run io.github.fpqc.WorldBroke
+```
+
+Append `smooth` to the last command for the alternative transition. Saves live under the same worldbroke directory in saves.
+
+### Native tarball
+
+For compatible Linux systems with SDL2, libpng, libjpeg, zlib, FreeType, FriBidi, Ogg and the C++ runtime. Use Flatpak if a required shared library is missing.
+
+```sh
+tar xzf tdtwb-linux-x86_64.tar.gz
+unzip tdtwb-game-data.zip -d tdtwb-linux
+cd tdtwb-linux
+./worldbroke check
+./worldbroke
+```
+
+Use `./worldbroke smooth` for smooth transitions. Saves are in `$XDG_DATA_HOME/worldbroke/saves`, normally ~/.local/share/worldbroke/saves.
+
+## Status
+
+A continuous Windows playthrough reached the credits on the previous build. This release adds optional smooth dissolves, fixes reversed black and white in the HMI movie, restores indexed image fades and fixes cursor scripts. Focused Windows regressions cover those changes. A full repeat on this revision, all possible puzzle orders, hardware audio and visual parity remain unverified. When replacing a save, give it a different nonempty name.
+
+## Source and attribution
+
+ScummVM source revision `2bbefad4a420d18cb50a67e18749df05638f1c9e` is from [ScummVM](https://github.com/scummvm/scummvm). The release source archive contains that tree as work/source.tar. Extract the archive and use its work/source.tar in this checkout. The patches and restoration build scripts here are distributed under the GNU GPL version 3. See COPYING and the original AUTHORS, COPYRIGHT and LICENSES in the packages. Game data and original runtime components remain separate and are not licensed under the GPL.
+
+Build a native Linux release with the dependencies above and a C++ toolchain, git, make and pkg-config.
+
+```sh
+BUILD_MODE=release JOBS=5 bash tools/build.sh "$HOME/tdtwb-build"
+bash tools/linux/package-native.sh "$HOME/tdtwb-build" dist
+```
+
+For Flatpak, install the Freedesktop 25.08 Platform and SDK, then run these commands from the source root using a new directory.
+
+```sh
+bash tools/linux/build-flatpak.sh "$HOME/tdtwb-sdk-build"
+bash tools/linux/package-flatpak.sh "$HOME/tdtwb-sdk-build" dist
+```

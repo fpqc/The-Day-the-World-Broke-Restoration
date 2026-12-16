@@ -1,0 +1,15 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -691,7 +691,11 @@
+ 			if (getRuntime()->getHacks().removeQuickTimeEdits)
+ 				qtDecoder->flattenEditLists();
+ 
+-			_timeScale = qtDecoder->getTimeScale();
++			if (getRuntime()->getRenderPixelFormat().bytesPerPixel == 1 && qtDecoder->getPixelFormat().bytesPerPixel > 1) {
++				if (!qtDecoder->setDitheringPalette(getRuntime()->getGlobalPalette().getPalette()))
++					warning("Cannot dither QuickTime movie to active palette");
++			}
++			_timeScale = qtDecoder->getTimeScale();
+ 
+ 			_maxTimestamp = qtDecoder->getDuration().convertToFramerate(qtDecoder->getTimeScale()).totalNumberOfFrames();
+ 		}

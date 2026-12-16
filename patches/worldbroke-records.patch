@@ -1,0 +1,40 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -239,7 +239,17 @@
+ 	modifier = modifier->shallowClone();
+ 	assert(modifier->getStaticGUID() == oldGUID);
+ 
+-	(void)oldGUID;
++	// World Broke, first key routine. These embedded variables carry
++	// the same six-byte library keys as the explicit aliases on Enter
++	// and on the terminal. The range and loop counter stay per key.
++	if (_relinkParent.lock() && _relinkParent.lock()->getStaticGUID() == 0xf155 && modifier->isVariable()) {
++		const uint32 slot = oldGUID == 0xf658 ? 191 : oldGUID == 0xa950 ? 189 : oldGUID == 0xfe6b ? 192 : 0;
++		if (slot) {
++			Common::SharedPtr<Modifier> shared = _runtime->getProject()->resolveAlias(slot);
++			if (shared && shared->isVariable() && shared->getName() == modifier->getName())
++				static_cast<VariableModifier *>(modifier.get())->setStorage(static_cast<VariableModifier *>(shared.get())->getStorage());
++		}
++	}
+ 
+ 	modifier->setSelfReference(modifier);
+ 	modifier->setParent(_relinkParent);
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1239,6 +1239,16 @@
+ 	_assetID = id;
+ 	_contentsDirty = true;
+ 	debug(3, "Image asset %x -> %s", getStaticGUID(), name.getString().c_str());
++	// The records terminal uses the same element for a card and a full
++	// screen close-up. Its scripts position the origin before swapping.
++	if (getStaticGUID() == 0x13850 && getName() == "BLUE" &&
++			getRuntime()->getActiveMainScene() && getRuntime()->getActiveMainScene()->getStaticGUID() == 0x137ab) {
++		const Common::Rect &bounds = static_cast<ImageAsset *>(asset.get())->getRect();
++		_rect.setWidth(bounds.width());
++		_rect.setHeight(bounds.height());
++		getRuntime()->setSceneGraphDirty();
++		debug(3, "Record bounds %d %d %d %d", _rect.left, _rect.top, _rect.width(), _rect.height());
++	}
+ 	// World Broke: both tube scenes start with a hidden placeholder.
+ 	// Play2FrUP assigns the generated mask. Keep the placeholder hidden
+ 	// until that assignment succeeds, then let the ordinary mouse handler run.

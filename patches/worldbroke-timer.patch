@@ -1,0 +1,24 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -2338,9 +2338,18 @@
+ 		case kMessageDestActiveScene:
+ 			outStructuralDest = runtime->getActiveMainScene();
+ 			break;
+-		case kMessageDestElement:
+-			resolveHierarchyStructuralDestination(runtime, sender, outStructuralDest, outModifierDest, isElementFilter);
+-			break;
++		case kMessageDestElement:
++			resolveHierarchyStructuralDestination(runtime, sender, outStructuralDest, outModifierDest, isElementFilter);
++			// World Works attaches its waitasec timer to the CR01NN subsection.
++			// It has no element ancestor. Its sibling consumes the timer event.
++			if (outStructuralDest.expired() && sender->getStaticGUID() == 0x53e8c5) {
++				Common::SharedPtr<RuntimeObject> owner = sender->getParent().lock();
++				if (owner && owner->isStructural() && owner->getStaticGUID() == 0xdc3eaf) {
++					debug(1, "World Works timer 53e8c5 -> CR01NN");
++					outStructuralDest = owner.staticCast<Structural>();
++				}
++			}
++			break;
+ 		case kMessageDestModifiersParent:
+ 			resolveVariableObjectType(sender->getParent().lock().get(), outStructuralDest, outModifierDest);
+ 			break;

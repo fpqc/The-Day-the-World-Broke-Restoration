@@ -1,0 +1,14 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -3510,10 +3510,7 @@
+ 		return true;
+ 
+ 	if (_sceneLoadState == Structural::SceneLoadState::kSceneNotLoaded) {
+-#ifdef MTROPOLIS_DEBUG_ENABLE
+-		if (Debugger *debugger = thread->getRuntime()->debugGetDebugger())
+-			debugger->notify(kDebugSeverityError, "Hot-loading scenes is not yet implemented (readAttribute)");
+-#endif
++		thread->getRuntime()->hotLoadScene(this);
+ 	}
+ 
+ 	// Traverse children (modifiers must be first)

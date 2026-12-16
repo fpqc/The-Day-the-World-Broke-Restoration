@@ -1,0 +1,52 @@
+--- a/engines/mtropolis/runtime.h
++++ b/engines/mtropolis/runtime.h
+@@ -3127,7 +3127,8 @@
+ 	VariableModifier(const VariableModifier &other);
+ 
+ 	virtual bool isVariable() const override;
+-	virtual bool isListVariable() const;
++	virtual bool isListVariable() const;
++	virtual bool isObjectReferenceVariable() const { return false; }
+ 
+ 	virtual Common::SharedPtr<ModifierSaveLoad> getSaveLoad(Runtime *runtime) override final;
+ 
+--- a/engines/mtropolis/plugin/standard.h
++++ b/engines/mtropolis/plugin/standard.h
+@@ -173,7 +173,8 @@
+ public:
+ 	ObjectReferenceVariableModifier();
+ 
+-	bool load(const PlugInModifierLoaderContext &context, const Data::Standard::ObjectReferenceVariableModifier &data);
++	bool load(const PlugInModifierLoaderContext &context, const Data::Standard::ObjectReferenceVariableModifier &data);
++	bool isObjectReferenceVariable() const override { return true; }
+ 
+ 	bool varSetValue(MiniscriptThread *thread, const DynamicValue &value) override;
+ 	void varGetValue(DynamicValue &dest) const override;
+--- a/engines/mtropolis/plugin/standard.cpp
++++ b/engines/mtropolis/plugin/standard.cpp
+@@ -547,7 +547,24 @@
+ 	return VariableModifier::writeRefAttribute(thread, result, attrib);
+ }
+ 
+-bool ObjectReferenceVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++bool ObjectReferenceVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	// Set modifiers copy the reference value. MiniScript also permits
++	// addressing the variable itself, so preserve explicit script writes.
++	if (!thread && value.getType() == DynamicValueTypes::kObject) {
++		Common::SharedPtr<RuntimeObject> source = value.getObject().object.lock();
++		if (source && source->isModifier() && static_cast<Modifier *>(source.get())->isVariable()) {
++			VariableModifier *var = static_cast<VariableModifier *>(source.get());
++			if (var->isObjectReferenceVariable()) {
++				auto *from = static_cast<ObjectReferenceVariableStorage *>(var->getStorage().get());
++				auto *to = static_cast<ObjectReferenceVariableStorage *>(_storage.get());
++				to->_object = from->_object;
++				to->_objectPath = from->_objectPath;
++				to->_fullPath = from->_fullPath;
++				debug(3, "Copy reference %x -> %x", var->getStaticGUID(), getStaticGUID());
++				return true;
++			}
++		}
++	}
+ 	switch (value.getType()) {
+ 	case DynamicValueTypes::kNull:
+ 	case DynamicValueTypes::kObject:

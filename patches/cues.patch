@@ -1,0 +1,81 @@
+--- a/engines/mtropolis/runtime.h
++++ b/engines/mtropolis/runtime.h
+@@ -2709,6 +2709,12 @@
+ 	virtual void tryAutoSetName(Runtime *runtime, Project *project);
+ 
+ 	virtual bool resolveMediaMarkerLabel(const Label &label, int32 &outResolution) const;
++	virtual bool resolveMediaMarkerRange(const Label &label, int32 &first, int32 &last) const {
++		if (!resolveMediaMarkerLabel(label, first))
++			return false;
++		last = first;
++		return true;
++	}
+ 
+ 	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
+ 
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -230,6 +230,7 @@
+ public:
+ 	MToonElement();
+ 	~MToonElement();
++	bool resolveMediaMarkerRange(const Label &label, int32 &first, int32 &last) const override;
+ 
+ 	bool load(ElementLoaderContext &context, const Data::MToonElement &data);
+ 
+--- a/engines/mtropolis/plugin/standard.cpp
++++ b/engines/mtropolis/plugin/standard.cpp
+@@ -389,10 +389,7 @@
+ 				_mediaCue.maxTime = _cueSource.asIntRange.max;
+ 				break;
+ 			case kCueSourceLabel: {
+-					int32 resolved = 0;
+-					if (element->resolveMediaMarkerLabel(_cueSource.asLabel, resolved))
+-						_mediaCue.minTime = _mediaCue.maxTime = resolved;
+-					else {
++					if (!element->resolveMediaMarkerRange(_cueSource.asLabel, _mediaCue.minTime, _mediaCue.maxTime)) {
+ 						warning("Failed to resolve media cue marker label");
+ 						return kVThreadError;
+ 					}
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1718,6 +1718,21 @@
+ 	CORO_END_FUNCTION
+ CORO_END_DEFINITION
+ 
++bool MToonElement::resolveMediaMarkerRange(const Label &label, int32 &first, int32 &last) const {
++	const Common::String *name = getRuntime()->getProject()->findNameOfLabel(label);
++	if (!_metadata || !name)
++		return false;
++	for (const auto &range : _metadata->frameRanges) {
++		if (caseInsensitiveEqual(range.name, *name)) {
++			first = range.startFrame + 1;
++			last = range.endFrame + 1;
++			debug(3, "mToon cue %s on %x cels %d..%d", name->c_str(), getStaticGUID(), first, last);
++			return true;
++		}
++	}
++	return false;
++}
++
+ void MToonElement::playMedia(Runtime *runtime, Project *project) {
+ 	if (_paused)
+ 		return;
+@@ -1739,6 +1754,8 @@
+ 	uint64 playTime = runtime->getPlayTime();
+ 	if (!_isPlaying) {
+ 		_isPlaying = true;
++		for (MediaCueState *cue : _mediaCues)
++			cue->checkTimestampChange(runtime, _cel, _cel, false, true);
+ 		_celStartTimeMSec = runtime->getPlayTime();
+ 	}
+ 
+@@ -1785,6 +1802,8 @@
+ 			targetCel = sanitizeMaxCel;
+ 
+ 		if (_cel != targetCel) {
++			for (MediaCueState *cue : _mediaCues)
++				cue->checkTimestampChange(runtime, _cel, targetCel, !isReversed && targetCel > _cel, true);
+ 			_cel = targetCel;
+ 			_contentsDirty = true;
+ 		}

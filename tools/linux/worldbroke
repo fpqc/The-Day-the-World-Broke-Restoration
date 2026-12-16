@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+data=${XDG_DATA_HOME:-"$HOME/.local/share"}/worldbroke
+game=$root/game
+if [ "$root" = /app/bin ] || [ ! -f "$game/TDTWB2.MPX" ]; then
+    game=$data/game
+fi
+case ${1:-classic} in
+    classic) ini=player.ini ;;
+    smooth) ini=smooth.ini ;;
+    check)
+        export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+        "$root/scummvm" --version
+        "$root/scummvm" --path="$game" --detect | grep mtropolis:worldbroke
+        exit ;;
+    *) echo "Use classic, smooth or check" >&2; exit 2 ;;
+esac
+for f in TDTWB.EXE TDTWB1.MPL TDTWB2.MPX RESOURCE/CURSORS.C95 RESOURCE/TDTWB.C95; do
+    if [ ! -f "$game/$f" ]; then
+        echo "Missing $game/$f. Extract tdtwb-game-data.zip into $data" >&2
+        exit 1
+    fi
+done
+mkdir -p "$data/saves"
+if [ "$ini" = smooth.ini ] && [ ! -e "$data/$ini" ]; then
+    printf '[scummvm]\nworldbroke_linear=true\n' > "$data/$ini"
+fi
+exec "$root/scummvm" --no-fullscreen --gfx-mode=surfacesdl --config="$data/$ini" \
+    --savepath="$data/saves" --logfile="$data/player.log" --path="$game" mtropolis:worldbroke

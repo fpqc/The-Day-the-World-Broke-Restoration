@@ -1,0 +1,42 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1481,12 +1481,35 @@
+ 
+ 			window->getSurface()->transBlitFrom(*source, srcRect, destRect, transColor, false, alpha);
+ 		} else if (inkMode == VisualElementRenderProperties::kInkModeDefault || inkMode == VisualElementRenderProperties::kInkModeCopy) {
+-			if (alpha != 255) {
++			// Use ordered coverage on indexed surfaces. Keep the real blit
++			// for scaling and clipping, then restore uncovered background pixels.
++			Graphics::ManagedSurface &dst = *window->getSurface();
++			if (alpha != 255 && dst.format.bytesPerPixel == 1) {
++				Common::Rect bounds = destRect;
++				bounds.clip(Common::Rect(dst.w, dst.h));
++				if (!alpha || bounds.isEmpty())
++					return;
++				static const byte threshold[4][4] = {
++					{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}
++				};
++				Graphics::ManagedSurface under(bounds.width(), bounds.height(), dst.format);
++				under.blitFrom(dst, bounds, Common::Point(0, 0));
++				dst.blitFrom(*optimized, srcRect, destRect);
++				for (int y = bounds.top; y < bounds.bottom; ++y) {
++					byte *out = static_cast<byte *>(dst.getBasePtr(bounds.left, y));
++					const byte *in = static_cast<const byte *>(under.getBasePtr(0, y - bounds.top));
++					for (int x = bounds.left; x < bounds.right; ++x)
++						if (alpha <= threshold[y & 3][x & 3] * 16 + 7)
++							out[x - bounds.left] = in[x - bounds.left];
++				}
++				debug(4, "Indexed image fade %x alpha %u", getStaticGUID(), alpha);
++			} else if (alpha != 255) {
+ 				warning("Alpha fade was applied to a default or copy image, this isn't supported yet");
+ 				_transitionProps.setAlpha(255);
+-			}
+-
+-			window->getSurface()->blitFrom(*optimized, srcRect, destRect);
++				dst.blitFrom(*optimized, srcRect, destRect);
++			} else {
++				dst.blitFrom(*optimized, srcRect, destRect);
++			}
+ 		} else {
+ 			warning("Unimplemented image ink mode");
+ 		}

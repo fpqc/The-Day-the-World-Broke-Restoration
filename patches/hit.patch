@@ -1,0 +1,29 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -5825,6 +5825,8 @@
+ 					}
+ 				}
+ 
++				if (gDebugLevel >= 4 && (visual->getStaticGUID() == 0x3cd250 || visual->getStaticGUID() == 0x3cf8b5 || visual->getStaticGUID() == 0x3cae9e))
++					debug(4, "HIT %x rel=%d,%d rect=%d,%d,%d,%d layer=%d interactive=%d", visual->getStaticGUID(), relativeX, relativeY, visual->getRelativeRect().left, visual->getRelativeRect().top, visual->getRelativeRect().right, visual->getRelativeRect().bottom, layer, isStructuralMouseInteractive(visual, testType));
+ 				if (isInFront && visual->isMouseInsideDrawableArea(relativeX, relativeY) && isStructuralMouseInteractive(visual, testType) && visual->isMouseCollisionAtPoint(relativeX, relativeY)) {
+ 					bestResult = candidate;
+ 					bestLayer = layer;
+@@ -6355,7 +6357,7 @@
+ 			const SceneStackEntry &sceneStackEntry = _sceneStack[_sceneStack.size() - 1 - ri];
+ 			if (!sceneStackEntry.scene)
+ 				continue;
+-			recursiveFindMouseCollision(tracked, bestSceneStack, bestLayer, bestDirect, sceneStackEntry.scene.get(), _sceneStack.size() - 1 - ri, _cachedMousePosition.x, _cachedMousePosition.y, kMouseInteractivityTestMouseClick);
++			recursiveFindMouseCollision(tracked, bestLayer, bestSceneStack, bestDirect, sceneStackEntry.scene.get(), _sceneStack.size() - 1 - ri, _cachedMousePosition.x, _cachedMousePosition.y, kMouseInteractivityTestMouseClick);
+ 		}
+ 
+ 		if (tracked) {
+@@ -6433,7 +6435,7 @@
+ 			const SceneStackEntry &sceneStackEntry = _sceneStack[_sceneStack.size() - 1 - ri];
+ 			if (!sceneStackEntry.scene)
+ 				continue;
+-			recursiveFindMouseCollision(collisionItem, bestSceneStack, bestLayer, bestDirect, sceneStackEntry.scene.get(), _sceneStack.size() - 1 - ri, data.x, data.y, kMouseInteractivityTestAnything);
++			recursiveFindMouseCollision(collisionItem, bestLayer, bestSceneStack, bestDirect, sceneStackEntry.scene.get(), _sceneStack.size() - 1 - ri, data.x, data.y, kMouseInteractivityTestAnything);
+ 		}
+ 	}
+ 

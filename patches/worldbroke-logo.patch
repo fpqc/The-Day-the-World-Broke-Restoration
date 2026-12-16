@@ -1,0 +1,32 @@
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -816,6 +816,29 @@
+ 		Common::Rect srcRect(0, 0, displaySurface->w, displaySurface->h);
+ 		Common::Rect destRect(_cachedAbsoluteOrigin.x, _cachedAbsoluteOrigin.y, _cachedAbsoluteOrigin.x + _rect.width(), _cachedAbsoluteOrigin.y + _rect.height());
+ 
++		// HMILOGO's QuickTime CLUT and Windows CLUT are identical except
++		// for exchanged black and white endpoints. Keep decoder frames
++		// intact: Cinepak uses them as references for subsequent deltas.
++		if (getStaticGUID() == 0xd165 && getRuntime()->getHacks().worldBrokeDissolve &&
++				displaySurface->format.bytesPerPixel == 1 && target->format.bytesPerPixel == 1) {
++			const byte *qt = _videoDecoder->getPalette();
++			const byte *win = getRuntime()->getGlobalPalette().getPalette();
++			if (qt && !memcmp(qt + 3, win + 3, 254 * 3) &&
++					!memcmp(qt, win + 765, 3) && !memcmp(qt + 765, win, 3) && memcmp(qt, win, 3)) {
++				Graphics::Surface mapped;
++				mapped.copyFrom(*displaySurface);
++				for (int y = 0; y < mapped.h; ++y) {
++					byte *row = static_cast<byte *>(mapped.getBasePtr(0, y));
++					for (int x = 0; x < mapped.w; ++x)
++						if (row[x] == 0 || row[x] == 255)
++							row[x] ^= 255;
++				}
++				target->blitFrom(mapped, srcRect, destRect);
++				mapped.free();
++				debug(4, "HMILOGO matched QuickTime endpoint swap");
++				return;
++			}
++		}
+ 		initFallbackPalette();
+ 		target->blitFrom(*displaySurface, srcRect, destRect, _fallbackPalette.get());
+ 	}

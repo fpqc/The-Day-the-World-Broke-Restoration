@@ -1,0 +1,70 @@
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -143,4 +143,5 @@
+ 	MiniscriptInstructionOutcome scriptSetRangeEnd(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptRangeWriteRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib);
++	MiniscriptInstructionOutcome scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetVolume(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetTimestamp(MiniscriptThread *thread, const DynamicValue &value);
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -543,4 +543,8 @@
+ 
+ bool MovieElement::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "asset") {
++		result.setString(thread->getRuntime()->getProject()->getAssetNameByID(_assetID));
++		return true;
++	}
+ 	if (attrib == "range") {
+ 		result.setIntRange(_playRange);
+@@ -560,4 +564,8 @@
+ 
+ MiniscriptInstructionOutcome MovieElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "asset") {
++		DynamicValueWriteFuncHelper<MovieElement, &MovieElement::scriptSetAsset, true>::create(this, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
+ 	if (attrib == "range") {
+ 		DynamicValueWriteOrRefAttribFuncHelper<MovieElement, &MovieElement::scriptSetRange, &MovieElement::scriptRangeWriteRefAttribute>::create(this, result);
+@@ -1024,4 +1032,41 @@
+ 
+ 	return scriptSetRangeTyped(thread, value.getIntRange());
++}
++
++MiniscriptInstructionOutcome MovieElement::scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value) {
++	const DynamicValue name = value.dereference();
++	Project *project = thread->getRuntime()->getProject();
++	uint32 id = 0;
++	if (name.getType() != DynamicValueTypes::kString || !project->getAssetIDByName(name.getString(), id)) {
++		thread->error("Expected a movie asset name");
++		return kMiniscriptInstructionOutcomeFailed;
++	}
++
++	Common::Array<Common::SharedPtr<Asset> > loaded;
++	if (!project->getAssetByID(id).lock() && thread->getRuntime()->getHacks().allowAssetsFromOtherScenes)
++		project->forceLoadAsset(id, loaded);
++	Common::SharedPtr<Asset> asset = project->getAssetByID(id).lock();
++	if (!asset || asset->getAssetType() != kAssetTypeMovie) {
++		thread->error("Movie asset unavailable or wrong type");
++		return kMiniscriptInstructionOutcomeFailed;
++	}
++
++	if (id != _assetID || !_videoDecoder) {
++		deactivate();
++		_displayFrame = nullptr;
++		_scaledFrame.reset();
++		_fallbackPalette.reset();
++		_subtitles.reset();
++		_currentPlayState = kMediaStateStopped;
++		_needsReset = true;
++		_assetID = id;
++		activate();
++		thread->getRuntime()->setSceneGraphDirty();
++		if (!_videoDecoder) {
++			thread->error("Unable to open assigned movie");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++	}
++	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 

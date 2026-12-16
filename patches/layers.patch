@@ -1,0 +1,14 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -5435,7 +5435,10 @@
+ 	if (_activeMainScene == targetSharedScene)
+ 		error("Transitioned into scene currently being used as a target scene, this is not supported");
+ 
+-	for (size_t i = _sceneStack.size() - 1; i > 0; i--) {
++	// An additive destination overlays the deactivated caller. Replacing
++	// that destination must leave the caller in the stack until Return.
++	if (_sceneStack.size() > 1) {
++		const size_t i = _sceneStack.size() - 1;
+ 		Common::SharedPtr<Structural> stackedScene = _sceneStack[i].scene;
+ 
+ 		queueEventAsLowLevelSceneStateTransitionAction(Event(EventIDs::kSceneEnded, 0), _activeMainScene.get(), true, true);
