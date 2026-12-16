@@ -1,5 +1,10 @@
 # The Day the World Broke - Restoration
 
+<p align="center">
+  <img src="reference/images/cover.png" width="37%" alt="The Day the World Broke cover art">
+  <img src="reference/images/manny.png" width="59%" alt="Talking to Manny at his shop counter, with dialogue choices and the inventory visible">
+</p>
+
 Unofficial restoration of the English Windows adventure from 1997. The player is a modified ScummVM mTropolis build. This is an independent project. Please report problems here, including the last room, action and version. Do not attach game files or private saves to public issues.
 
 [Download a release](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/latest)
