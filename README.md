@@ -28,7 +28,7 @@ Append `smooth` to the last command for the alternative transition. Saves live u
 
 ### Native tarball
 
-For compatible Linux systems with SDL2, libpng, libjpeg, zlib, FreeType, FriBidi, Ogg and the C++ runtime. Use Flatpak if a required shared library is missing.
+This native build targets recent Arch Linux x86-64 systems with glibc 2.43 or later, SDL2, libpng, libjpeg.so.8, zlib, FreeType, FriBidi, Ogg and the C++ runtime. Use Flatpak if a required shared library is missing.
 
 ```sh
 tar xzf tdtwb-linux-x86_64.tar.gz
@@ -41,6 +41,8 @@ cd tdtwb-linux
 Use `./worldbroke smooth` for smooth transitions. Saves are in `$XDG_DATA_HOME/worldbroke/saves`, normally ~/.local/share/worldbroke/saves.
 
 ## Status
+
+The native Linux tarball passed a headless launch on Arch. Both Flatpak modes started from the imported bundle under the Freedesktop runtime. A normal desktop installation has not been verified because the build host lacked a system D-Bus.
 
 A continuous Windows playthrough reached the credits on the previous build. This release adds optional smooth dissolves, fixes reversed black and white in the HMI movie, restores indexed image fades and fixes cursor scripts. Focused Windows regressions cover those changes. A full repeat on this revision, all possible puzzle orders, hardware audio and visual parity remain unverified. When replacing a save, give it a different nonempty name.
 
