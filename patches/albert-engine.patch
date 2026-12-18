@@ -1,0 +1,2427 @@
+diff --git a/engines/mtropolis/elements.cpp b/engines/mtropolis/elements.cpp
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -1293,6 +1293,32 @@
+ 	return VisualElement::readAttribute(thread, result, attrib);
+ }
+ 
++// Activation loads the asset into the shared cache. Scripts may request
++// that it be prepared for the current display format ahead of the first draw.
++template<class T>
++struct AssetPreloadWriteProxy : DynamicValueWriteDiscardHelper {
++	static MiniscriptInstructionOutcome write(MiniscriptThread *thread, const DynamicValue &value, void *objectRef, uintptr) {
++		return static_cast<T *>(objectRef)->scriptSetAsset(thread, value.dereference());
++	}
++
++	static MiniscriptInstructionOutcome refAttrib(MiniscriptThread *, DynamicValueWriteProxy &proxy, void *objectRef, uintptr, const Common::String &attrib) {
++		if (attrib != "preload")
++			return kMiniscriptInstructionOutcomeFailed;
++
++		DynamicValueWriteFuncHelper<T, &T::scriptSetPreload, true>::create(static_cast<T *>(objectRef), proxy);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++};
++
++MiniscriptInstructionOutcome ImageElement::scriptSetPreload(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() != DynamicValueTypes::kBoolean || !_cachedImage)
++		return kMiniscriptInstructionOutcomeFailed;
++
++	if (value.getBool())
++		_cachedImage->optimize(thread->getRuntime());
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
+ MiniscriptInstructionOutcome ImageElement::scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value) {
+ 	DynamicValue name = value.dereference();
+ 	Project *project = thread->getRuntime()->getProject();
+@@ -1338,7 +1364,9 @@
+ 
+ MiniscriptInstructionOutcome ImageElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) {
+ 	if (attrib == "asset") {
+-		DynamicValueWriteFuncHelper<ImageElement, &ImageElement::scriptSetAsset, true>::create(this, writeProxy);
++		writeProxy.pod.objectRef = this;
++		writeProxy.pod.ptrOrOffset = 0;
++		writeProxy.pod.ifc = DynamicValueWriteInterfaceGlue<AssetPreloadWriteProxy<ImageElement> >::getInstance();
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 	if (attrib == "text") {
+@@ -1378,6 +1406,73 @@
+ 
+ void ImageElement::tryAutoSetName(Runtime *runtime, Project *project) {
+ 	_name = project->getAssetNameByID(_assetID);
++}
++
++// A Rotator can live directly on the element or in a shared behavior.
++static bool findRotation(const IModifierContainer &container, double &angle, Common::Point &size, Common::Point &pivot) {
++	for (const auto &modifier : container.getModifiers()) {
++		if (modifier->getRotation(angle, size, pivot))
++			return true;
++		IModifierContainer *children = modifier->getMessagePropagationContainer();
++		if (children && findRotation(*children, angle, size, pivot))
++			return true;
++	}
++	return false;
++}
++
++struct RotatedCelTransform {
++	RotatedCelTransform(double angle, Common::Point size, Common::Point pivot) : _size(size), _pivot(pivot) {
++		const double radians = angle * (M_PI / 180.0);
++		_c = cos(radians);
++		_s = sin(radians);
++	}
++
++	bool map(double dx, double dy, double &u, double &v) const {
++		if (_size.x <= 0 || _size.y <= 0)
++			return false;
++		u = (dx * _c - dy * _s + _pivot.x) / _size.x + 0.5;
++		v = (dx * _s + dy * _c + _pivot.y) / _size.y + 0.5;
++		return u >= 0 && u < 1 && v >= 0 && v < 1;
++	}
++
++	Common::Point _size, _pivot;
++	double _c, _s;
++};
++
++// Windows Album's Rotator draws a white-keyed sprite about the centre of
++// a larger square canvas. Keep the canvas for script coordinates.
++static bool renderRotatedCel(VisualElement *element, Graphics::ManagedSurface &dest, const Graphics::ManagedSurface &src,
++		const Common::Rect &rect, const Palette &palette) {
++	double angle = 0;
++	Common::Point size, pivot;
++	if (findRotation(*element, angle, size, pivot)) {
++		RotatedCelTransform transform(angle, size, pivot);
++		const Common::Rect &canvas = element->getRelativeRect();
++		Common::Rect bounds = canvas;
++		bounds.moveTo(element->getCachedAbsoluteOrigin());
++		const double cx = bounds.left + bounds.width() * 0.5;
++		const double cy = bounds.top + bounds.height() * 0.5;
++		bounds.clip(Common::Rect(dest.w, dest.h));
++		if (bounds.isEmpty() || rect.isEmpty() || !Common::Rect(src.w, src.h).contains(rect))
++			return true;
++
++		const byte *colors = palette.getPalette();
++		for (int y = bounds.top; y < bounds.bottom; ++y) {
++			for (int x = bounds.left; x < bounds.right; ++x) {
++				const double dx = x + 0.5 - cx, dy = y + 0.5 - cy;
++				double u, v;
++				if (!transform.map(dx, dy, u, v))
++					continue;
++				const uint32 pixel = src.getPixel(rect.left + int(u * rect.width()), rect.top + int(v * rect.height()));
++				const byte *rgb = colors + pixel * 3;
++				if (rgb[0] != 255 || rgb[1] != 255 || rgb[2] != 255)
++					dest.setPixel(x, y, pixel);
++			}
++		}
++		dest.addDirtyRect(bounds);
++		return true;
++	}
++	return false;
+ }
+ 
+ void ImageElement::render(Window *window) {
+@@ -1424,6 +1519,12 @@
+ 				optimized->setPalette(palette->getPalette(), 0, 256);
+ 			}
+ 		}
++
++		if (inkMode == VisualElementRenderProperties::kInkModeDefault && optimized->format.bytesPerPixel == 1
++				&& window->getSurface()->format.bytesPerPixel == 1 && getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows
++				&& getRuntime()->getProject()->getName() == "album41"
++				&& renderRotatedCel(this, *window->getSurface(), *optimized, srcRect, getRuntime()->getGlobalPalette()))
++			return;
+ 
+ 		uint8 alpha = _transitionProps.getAlpha();
+ 
+@@ -1601,6 +1702,15 @@
+ 	return VisualElement::readAttribute(thread, result, attrib);
+ }
+ 
++MiniscriptInstructionOutcome MToonElement::scriptSetPreload(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() != DynamicValueTypes::kBoolean || !_cachedMToon)
++		return kMiniscriptInstructionOutcomeFailed;
++
++	if (value.getBool())
++		_cachedMToon->optimize(thread->getRuntime());
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
+ MiniscriptInstructionOutcome MToonElement::scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value) {
+ 	DynamicValue name = value.dereference();
+ 	Project *project = thread->getRuntime()->getProject();
+@@ -1637,7 +1747,9 @@
+ 
+ MiniscriptInstructionOutcome MToonElement::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
+ 	if (attrib == "asset") {
+-		DynamicValueWriteFuncHelper<MToonElement, &MToonElement::scriptSetAsset, true>::create(this, result);
++		result.pod.objectRef = this;
++		result.pod.ptrOrOffset = 0;
++		result.pod.ifc = DynamicValueWriteInterfaceGlue<AssetPreloadWriteProxy<MToonElement> >::getInstance();
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 	if (attrib == "cel") {
+@@ -1755,6 +1867,35 @@
+ 	return _visible && !_paused;
+ }
+ 
++static Common::Rect scaleMToonFrame(const Common::Rect &frame, const Common::Rect &asset, const Common::Rect &element) {
++	if (asset.isEmpty() || element.isEmpty())
++		return frame;
++	return Common::Rect(frame.left * element.width() / asset.width(), frame.top * element.height() / asset.height(),
++	                    frame.right * element.width() / asset.width(), frame.bottom * element.height() / asset.height());
++}
++
++// Indexed matte pixels must use the same first matching palette entry
++// for drawing and hit testing. Only rendering reports duplicate entries.
++static uint32 mToonColorKey(const Palette &palette, const ColorRGB8 &color, bool *warned) {
++	const byte *data = palette.getPalette();
++	uint32 index = 0;
++	bool found = false;
++	for (uint i = 0; i < Palette::kNumColors; i++) {
++		if (!(color == ColorRGB8(data[i * 3], data[i * 3 + 1], data[i * 3 + 2])))
++			continue;
++		if (found && warned) {
++			warning("mToon is rendered color key but has multiple palette entries matching the transparent color, this may not render correctly");
++			*warned = true;
++			break;
++		}
++		index = i;
++		found = true;
++		if (!warned || *warned)
++			break;
++	}
++	return index;
++}
++
+ void MToonElement::render(Window *window) {
+ 	// Stopped mToons are not supposed to render
+ 	// FIXME: Should this also disable mouse collision?  Should we detect ths somewhere else?
+@@ -1802,7 +1943,15 @@
+ 				// Frame rect is a sub-area of the rendered rect
+ 				srcRect = Common::Rect(frameRect.left, frameRect.top, frameRect.right, frameRect.bottom);
+ 			}
+-			destRect = Common::Rect(_cachedAbsoluteOrigin.x + frameRect.left, _cachedAbsoluteOrigin.y + frameRect.top, _cachedAbsoluteOrigin.x + frameRect.right, _cachedAbsoluteOrigin.y + frameRect.bottom);
++			if (inkMode == VisualElementRenderProperties::kInkModeDefault && palette && window->getSurface()->format.bytesPerPixel == 1
++					&& getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows && getRuntime()->getProject()->getName() == "album41"
++					&& renderRotatedCel(this, *window->getSurface(), *_renderSurface, srcRect, *palette))
++				return;
++
++			destRect = scaleMToonFrame(frameRect, _metadata->rect, _rect);
++			if (destRect.isEmpty() || _rect.isEmpty())
++				return;
++			destRect.translate(_cachedAbsoluteOrigin.x, _cachedAbsoluteOrigin.y);
+ 
+ 			if (inkMode == VisualElementRenderProperties::kInkModeBackgroundMatte || inkMode == VisualElementRenderProperties::kInkModeBackgroundTransparent) {
+ 				ColorRGB8 transColorRGB8 = _renderProps.getBackColor();
+@@ -1811,23 +1960,7 @@
+ 				if (_renderSurface->format.bytesPerPixel == 1) {
+ 					assert(palette);
+ 
+-					const byte *paletteData = palette->getPalette();
+-					bool foundColor = false;
+-					for (uint i = 0; i < Palette::kNumColors; i++) {
+-						if (transColorRGB8 == ColorRGB8(paletteData[i * 3 + 0], paletteData[i * 3 + 1], paletteData[i * 3 + 2])) {
+-							if (foundColor) {
+-								warning("mToon is rendered color key but has multiple palette entries matching the transparent color, this may not render correctly");
+-								_hasIssuedRenderWarning = true;
+-								break;
+-							} else {
+-								foundColor = true;
+-								transColor = i;
+-
+-								if (_hasIssuedRenderWarning)
+-									break;
+-							}
+-						}
+-					}
++					transColor = mToonColorKey(*palette, transColorRGB8, &_hasIssuedRenderWarning);
+ 				} else
+ 					transColor = _renderSurface->format.ARGBToColor(255, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
+ 
+@@ -1846,15 +1979,31 @@
+ 	relativeY -= _rect.top;
+ 
+ 	if (_renderSurface) {
++		// Exclude unused canvas outside the rotated sprite. Default ink still
++		// accepts the interior of the sprite rectangle, including white pixels.
++		if (_renderProps.getInkMode() == VisualElementRenderProperties::kInkModeDefault && _renderSurface->format.bytesPerPixel == 1
++				&& getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows && getRuntime()->getProject()->getName() == "album41") {
++			double angle, u, v;
++			Common::Point size, pivot;
++			if (findRotation(*this, angle, size, pivot))
++				return RotatedCelTransform(angle, size, pivot).map(relativeX + 0.5 - _rect.width() * 0.5, relativeY + 0.5 - _rect.height() * 0.5, u, v);
++		}
+ 		Common::Rect frameRect = _metadata->frames[_renderedFrame].rect;
+ 
+-		if (relativeX < frameRect.left || relativeY < frameRect.top || relativeX >= frameRect.right || relativeY >= frameRect.bottom)
++		Common::Rect scaled = scaleMToonFrame(frameRect, _metadata->rect, _rect);
++		if (!scaled.contains(relativeX, relativeY))
+ 			return false;
+ 
+ 		if (_renderProps.getInkMode() == VisualElementRenderProperties::kInkModeBackgroundMatte) {
+-			// TODO: This doesn't account for scaling
++			relativeX = frameRect.left + (relativeX - scaled.left) * frameRect.width() / scaled.width();
++			relativeY = frameRect.top + (relativeY - scaled.top) * frameRect.height() / scaled.height();
+ 			ColorRGB8 transColorRGB8 = _renderProps.getBackColor();
+-			uint32 transColor = _renderSurface->format.ARGBToColor(255, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
++			uint32 transColor;
++			if (_renderSurface->format.bytesPerPixel == 1) {
++				const Palette *palette = getPalette().get();
++				transColor = mToonColorKey(palette ? *palette : getRuntime()->getGlobalPalette(), transColorRGB8, nullptr);
++			} else
++				transColor = _renderSurface->format.ARGBToColor(255, transColorRGB8.r, transColorRGB8.g, transColorRGB8.b);
+ 
+ 			if (frameRect.width() == _renderSurface->w && frameRect.height() == _renderSurface->h) {
+ 				// Frame rect is the size of the render surface, meaning the frame is floating and we need to adjust to its coordinates
+@@ -1879,7 +2028,7 @@
+ }
+ 
+ Common::Rect MToonElement::getRelativeCollisionRect() const {
+-	Common::Rect colRect = _metadata->frames[_renderedFrame].rect;
++	Common::Rect colRect = scaleMToonFrame(_metadata->frames[_renderedFrame].rect, _metadata->rect, _rect);
+ 	colRect.translate(_rect.left, _rect.top);
+ 	return colRect;
+ }
+@@ -2259,7 +2408,8 @@
+ }
+ 
+ TextLabelElement::TextLabelElement(const TextLabelElement &other)
+-	: VisualElement(other), _fieldTemplate(other._fieldTemplate), _cacheBitmap(other._cacheBitmap), _needsRender(other._needsRender), _isBitmap(other._isBitmap)
++	: VisualElement(other), _cacheBitmap(other._cacheBitmap), _needsRender(other._needsRender), _isBitmap(other._isBitmap)
++	, _hasCalculatedText(other._hasCalculatedText), _calculatedText(other._calculatedText)
+ 	, _assetID(other._assetID), _text(other._text), _macFontID(other._macFontID), _fontFamilyName(other._fontFamilyName)
+ 	, _size(other._size), _alignment(other._alignment), _styleFlags(other._styleFlags), _macFormattingSpans(other._macFormattingSpans)
+ 	, _renderedText(nullptr) {
+@@ -2358,6 +2508,7 @@
+ 	}
+ 
+ 	TextAsset *textAsset = static_cast<TextAsset *>(asset.get());
++	_hasCalculatedText = false;
+ 
+ 	if (textAsset->isBitmap()) {
+ 		_renderedText = textAsset->getBitmapSurface();
+@@ -2367,90 +2518,102 @@
+ 		_needsRender = true;
+ 		_isBitmap = false;
+ 		_text = textAsset->getString();
+-		_fieldTemplate = _text;
++		_macFormattingSpans = textAsset->getMacFormattingSpans();
+ 		updateCalculatedFields();
+-		_macFormattingSpans = textAsset->getMacFormattingSpans();
+-	}
+-}
+-
+-// The authored template survives each refresh. Inserted text is literal.
++	}
++}
++
+ void TextLabelElement::updateCalculatedFields() {
+-	if (_isBitmap || _fieldTemplate.find('<') == Common::String::npos)
++	// Formatting spans index the source string and need remapping when it changes.
++	if (_isBitmap || !_macFormattingSpans.empty() || _text.find('<') == Common::String::npos)
+ 		return;
+-	Common::String result;
+-	for (uint i = 0; i < _fieldTemplate.size();) {
+-		if (_fieldTemplate[i] != '<') {
+-			result += _fieldTemplate[i++];
++
++	Common::String display;
++	for (uint pos = 0; pos < _text.size();) {
++		if (_text[pos] != '<') {
++			display += _text[pos++];
+ 			continue;
+ 		}
+-		const uint end = _fieldTemplate.find('>', i + 1);
++		const uint end = _text.find('>', pos + 1);
+ 		if (end == Common::String::npos) {
+-			result += _fieldTemplate.substr(i);
++			display += _text.substr(pos);
+ 			break;
+ 		}
+-		const Common::String name = _fieldTemplate.substr(i + 1, end - i - 1);
+-		DynamicValue value;
+-		bool found = false;
+-		for (Structural *scope = this; scope && !found; scope = scope->getParent()) {
+-			for (const auto &mod : scope->getModifiers()) {
+-				if (mod->isVariable() && mod->getName().equalsIgnoreCase(name)) {
+-					static_cast<VariableModifier *>(mod.get())->varGetValue(value);
+-					found = true;
++
++		const Common::String name = _text.substr(pos + 1, end - pos - 1);
++		const VariableModifier *variable = nullptr;
++		for (Structural *owner = this; owner && !variable; owner = owner->getParent()) {
++			for (const auto &modifier : owner->getModifiers()) {
++				if (modifier->isVariable() && modifier->getName().equalsIgnoreCase(name)) {
++					variable = static_cast<const VariableModifier *>(modifier.get());
+ 					break;
+ 				}
+ 			}
+ 		}
++
++		DynamicValue value;
++		if (variable)
++			variable->varGetValue(value);
+ 		if (value.getType() == DynamicValueTypes::kString)
+-			result += value.getString();
++			display += value.getString();
+ 		else if (value.getType() == DynamicValueTypes::kInteger)
+-			result += Common::String::format("%d", value.getInt());
+-		else {
+-			warning("Unsupported calculated field <%s> on %x", name.c_str(), getStaticGUID());
+-			result += _fieldTemplate.substr(i, end - i + 1);
+-		}
+-		i = end + 1;
+-	}
+-	if (_text != result) {
+-		_text = result;
++			display += Common::String::format("%d", value.getInt());
++		else
++			display += _text.substr(pos, end - pos + 1);
++
++		pos = end + 1;
++	}
++
++	if (!_hasCalculatedText || _calculatedText != display) {
++		_calculatedText = display;
++		_hasCalculatedText = true;
+ 		_needsRender = true;
+ 		_contentsDirty = true;
+ 	}
+ }
+ 
+ VThreadState TextLabelElement::asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
+-	const Event &evt = msg->getEvent();
+-	if (Event(EventIDs::kElementUpdatedCalculated, 0).respondsTo(evt)) {
++	const Event &event = msg->getEvent();
++	if (event == Event(EventIDs::kElementUpdatedCalculated, 0)) {
+ 		updateCalculatedFields();
+-	} else if (Event(EventIDs::kElementEnableEdit, 0).respondsTo(evt)) {
++		return kVThreadReturn;
++	}
++	if (event == Event(EventIDs::kElementEnableEdit, 0)) {
+ 		if (!_editSignaller)
+ 			_editSignaller = runtime->getProject()->notifyOnKeyboardEvent(this);
+ 		_replaceOnType = true;
+-	} else if (Event(EventIDs::kElementDisableEdit, 0).respondsTo(evt)) {
++	} else if (event == Event(EventIDs::kElementDisableEdit, 0)) {
+ 		if (!_editSignaller)
+ 			return kVThreadReturn;
+ 		deactivate();
++	} else if (event == Event(EventIDs::kElementSelect, 0)) {
++		_replaceOnType = true;
++	} else if (event == Event(EventIDs::kElementDeselect, 0)) {
++		_replaceOnType = false;
+ 	} else {
+ 		return VisualElement::asyncConsumeCommand(runtime, msg);
+ 	}
+ 
+-	Common::SharedPtr<MessageProperties> props(new MessageProperties(evt, DynamicValue(), getSelfReference()));
++	Common::SharedPtr<MessageProperties> props(new MessageProperties(event, DynamicValue(), getSelfReference()));
+ 	runtime->sendMessageOnVThread(Common::SharedPtr<MessageDispatch>(new MessageDispatch(props, this, false, true, false)));
+ 	return kVThreadReturn;
+ }
+ 
+-void TextLabelElement::onKeyboardEvent(Runtime *runtime, const KeyboardInputEvent &evt) {
+-	if (evt.getKeyEventType() != Common::EVENT_KEYDOWN)
++void TextLabelElement::onKeyboardEvent(Runtime *runtime, const KeyboardInputEvent &event) {
++	if (event.getKeyEventType() != Common::EVENT_KEYDOWN)
+ 		return;
+-	const uint16 ch = evt.getKeyState().ascii;
++
++	const uint16 character = event.getKeyState().ascii;
+ 	Common::String text = _replaceOnType ? Common::String() : _text;
+-	if (ch == 8) {
++	if (character == 8) {
+ 		if (!text.empty())
+ 			text.deleteLastChar();
+-	} else if (ch >= 32 && ch <= 126) {
+-		text += static_cast<char>(ch);
++	} else if (character >= 32 && character <= 126) {
++		text += static_cast<char>(character);
+ 	} else {
+ 		return;
+ 	}
++
+ 	_replaceOnType = false;
+ 	DynamicValue value;
+ 	value.setString(text);
+@@ -2462,6 +2625,7 @@
+ 		_editSignaller->removeReceiver(this);
+ 		_editSignaller.reset();
+ 	}
++	_replaceOnType = false;
+ }
+ 
+ void TextLabelElement::render(Window *window) {
+@@ -2540,28 +2704,29 @@
+ 			break;
+ 		}
+ 
++		const Common::String &displayText = _hasCalculatedText ? _calculatedText : _text;
+ 		int line = 0;
+ 		uint32 lineStart = 0;
+-		while (lineStart < _text.size()) {
++		while (lineStart < displayText.size()) {
+ 			bool noMoreLines = false;
+-			uint32 lineEndPos = _text.find('\r', lineStart);
++			uint32 lineEndPos = displayText.find('\r', lineStart);
+ 			if (lineEndPos == Common::String::npos) {
+-				lineEndPos = _text.size();
++				lineEndPos = displayText.size();
+ 				noMoreLines = true;
+ 			}
+ 
+ 			Common::String lineStr;
+-			if (lineStart != 0 || lineEndPos != _text.size())
+-				lineStr = _text.substr(lineStart, lineEndPos - lineStart);
++			if (lineStart != 0 || lineEndPos != displayText.size())
++				lineStr = displayText.substr(lineStart, lineEndPos - lineStart);
+ 			else
+-				lineStr = _text;
++				lineStr = displayText;
+ 
+ 			// Split the line into sublines
+ 			while (lineStr.size() > 0) {
+ 				size_t lineCommitted = 0;
+ 				bool prevWasWhitespace = true;
+ 				for (size_t i = 0; i <= lineStr.size(); i++) {
+-					bool isWhitespace = (i == lineStr.size() || static_cast<byte>(lineStr[i]) <= ' ');
++					bool isWhitespace = (i == lineStr.size() || lineStr[i] < ' ');
+ 
+ 					if (isWhitespace) {
+ 						if (!prevWasWhitespace) {
+@@ -2692,8 +2857,8 @@
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 	}
+ 
+-	_fieldTemplate.clear();
+ 	_text = value.getString();
++	_hasCalculatedText = false;
+ 	_needsRender = true;
+ 	_isBitmap = false;
+ 	_contentsDirty = true;
+@@ -2724,6 +2889,7 @@
+ 		_text += derefValue.getString();
+ 	}
+ 
++	_hasCalculatedText = false;
+ 	_needsRender = true;
+ 	_isBitmap = false;
+ 	_contentsDirty = true;
+diff --git a/engines/mtropolis/elements.h b/engines/mtropolis/elements.h
+--- a/engines/mtropolis/elements.h
++++ b/engines/mtropolis/elements.h
+@@ -218,6 +218,9 @@
+ #endif
+ 
+ private:
++	template<class T> friend struct AssetPreloadWriteProxy;
++	MiniscriptInstructionOutcome scriptSetPreload(MiniscriptThread *thread, const DynamicValue &value);
++
+ 	MiniscriptInstructionOutcome scriptSetFlushPriority(MiniscriptThread *thread, const DynamicValue &value);
+ 
+ 	bool _cacheBitmap;
+@@ -291,6 +294,8 @@
+ 
+ 	void playMedia(Runtime *runtime, Project *project) override;
+ 	MiniscriptInstructionOutcome scriptSetRate(MiniscriptThread *thread, const DynamicValue &value);
++	template<class T> friend struct AssetPreloadWriteProxy;
++	MiniscriptInstructionOutcome scriptSetPreload(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetCel(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetAsset(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetRange(MiniscriptThread *thread, const DynamicValue &value);
+@@ -339,17 +344,12 @@
+ };
+ 
+ class TextLabelElement : public VisualElement, public IKeyboardEventReceiver {
+-	Common::SharedPtr<KeyboardEventSignaller> _editSignaller;
+-	bool _replaceOnType = false;
+-	Common::String _fieldTemplate;
+-	void updateCalculatedFields();
++public:
++	TextLabelElement();
++	~TextLabelElement();
+ 
+ 	VThreadState asyncConsumeCommand(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
+ 	void onKeyboardEvent(Runtime *runtime, const KeyboardInputEvent &evt) override;
+-
+-public:
+-	TextLabelElement();
+-	~TextLabelElement();
+ 
+ 	bool isTextLabel() const override;
+ 
+@@ -397,6 +397,12 @@
+ 	bool _needsRender;
+ 
+ 	bool _isBitmap;
++	Common::SharedPtr<KeyboardEventSignaller> _editSignaller;
++	bool _replaceOnType = false;
++	bool _hasCalculatedText = false;
++	Common::String _calculatedText;
++
++	void updateCalculatedFields();
+ 	uint32 _assetID;
+ 
+ 	Common::String _text;
+diff --git a/engines/mtropolis/miniscript.cpp b/engines/mtropolis/miniscript.cpp
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -808,6 +808,19 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++// Object reference variables retain their identity for attribute access.
++// Equality compares the referenced object, including an empty reference.
++static void resolveComparisonOperand(MiniscriptThread *thread, DynamicValue &value) {
++	if (value.getType() != DynamicValueTypes::kObject)
++		return;
++	Common::SharedPtr<RuntimeObject> obj = value.getObject().object.lock();
++	if (!obj || !obj->isModifier() || !static_cast<Modifier *>(obj.get())->isVariable())
++		return;
++	DynamicValue target;
++	if (obj->readAttribute(thread, target, "object"))
++		value = target;
++}
++
+ MiniscriptInstructionOutcome UnorderedCompareInstruction::execute(MiniscriptThread *thread) const {
+ 	if (thread->getStackSize() < 2) {
+ 		thread->error("Stack underflow");
+@@ -824,6 +837,9 @@
+ 
+ 	DynamicValue &rs = thread->getStackValueFromTop(0).value;
+ 	DynamicValue &lsDest = thread->getStackValueFromTop(1).value;
++
++	resolveComparisonOperand(thread, lsDest);
++	resolveComparisonOperand(thread, rs);
+ 
+ 	bool isEqual = false;
+ 	bool isUndefined = false;
+diff --git a/engines/mtropolis/modifiers.cpp b/engines/mtropolis/modifiers.cpp
+--- a/engines/mtropolis/modifiers.cpp
++++ b/engines/mtropolis/modifiers.cpp
+@@ -31,6 +31,7 @@
+ #include "mtropolis/modifiers.h"
+ #include "mtropolis/modifier_factory.h"
+ #include "mtropolis/saveload.h"
++#include "mtropolis/plugin/standard.h"
+ 
+ #include "mtropolis/elements.h"
+ 
+@@ -66,6 +67,21 @@
+ 		return false;
+ 
+ 	saveLoad->commitLoad();
++
++	// Album's Windows reset_pos_* scripts transpose these three lists after
++	// loading. Present the expected order without changing ScummVM save files.
++	Project *project = _runtime->getProject();
++	if (project && project->getPlatform() == kProjectPlatformWindows && project->getName() == "album41" && modifier->isCompoundVariable()) {
++		for (const auto &child : modifier->getChildContainer()->getModifiers()) {
++			const uint32 guid = child->getStaticGUID();
++			if (!child->isVariable() || (guid != 0x19ecbe && guid != 0x19e118 && guid != 0x1a14f5))
++				continue;
++			VariableModifier *variable = static_cast<VariableModifier *>(child.get());
++			if (variable->isListVariable())
++				static_cast<Standard::ListVariableModifier *>(variable)->transposePoints();
++		}
++	}
++
+ 
+ 	return true;
+ }
+@@ -446,10 +462,27 @@
+ 		CompoundVarLoader loader(runtime, obj);
+ 
+ 		bool succeeded = false;
+-		if (isPrompt)
++		if (isPrompt) {
+ 			succeeded = runtime->getLoadProvider()->promptLoad(&loader);
+-		else
++		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "liste_pages"
++				&& runtime->getProject()->getPlatform() == kProjectPlatformWindows && runtime->getProject()->getName() == "album41") {
++			succeeded = runtime->getProject()->loadAlbumPageLists(*static_cast<Modifier *>(obj));
++			if (!succeeded)
++				warning("Could not load Album page index 'liste_pages'");
++		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "textes_labo.dat"
++				&& runtime->getProject()->getPlatform() == kProjectPlatformWindows && runtime->getProject()->getName() == "album41") {
++			succeeded = runtime->getProject()->loadAlbumLabText(*static_cast<Modifier *>(obj));
++			if (!succeeded)
++				warning("Could not load Album laboratory text 'textes_labo.dat'");
++		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "sauve"
++				&& runtime->getProject()->getPlatform() == kProjectPlatformWindows && runtime->getProject()->getName() == "album41"
++				&& obj->getStaticGUID() == 0x19fbbe && !runtime->getLoadProvider()->namedSaveExists(_fileName)) {
++			succeeded = runtime->getProject()->loadAlbumFactoryState(*static_cast<Modifier *>(obj));
++			if (!succeeded)
++				warning("Could not restore Album factory state 'SAUVE'");
++		} else {
+ 			succeeded = runtime->getLoadProvider()->namedLoad(&loader, _fileName);
++		}
+ 
+ 		if (succeeded) {
+ 			for (const Common::SharedPtr<SaveLoadHooks> &hooks : runtime->getHacks().saveLoadHooks)
+@@ -1279,7 +1312,6 @@
+ 			_from = edge;
+ 	} else
+ 		_to = edge;
+-	debug(3, "Slide %x from %d,%d to %d,%d", getStaticGUID(), _from.x, _from.y, _to.x, _to.y);
+ 	_lastTickTime = runtime->getPlayTime();
+ 	notifyMotion(runtime, EventIDs::kMotionStarted);
+ 	_scheduledEvent = runtime->getScheduler().scheduleMethod<SimpleMotionModifier, &SimpleMotionModifier::advanceSlide>(_lastTickTime + 1, this);
+@@ -1287,14 +1319,17 @@
+ 
+ void SimpleMotionModifier::advanceSlide(Runtime *runtime) {
+ 	_scheduledEvent.reset();
+-	VisualElement *v = static_cast<VisualElement *>(findStructuralOwner());
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return;
++	VisualElement *v = static_cast<VisualElement *>(owner);
+ 	const uint64 now = runtime->getPlayTime();
+ 	const int32 steps = _steps ? _steps : 1;
+ 	const int32 step = _delayMSecTimes4800 ? MIN<uint64>(steps, (now - _lastTickTime) * 4800 / _delayMSecTimes4800) : steps;
+ 	const Common::Rect r = v->getRelativeRect();
+ 	auto *task = runtime->getVThread().pushTask("VisualElement::offsetTranslateTask", v, &VisualElement::offsetTranslateTask);
+-	task->dx = _from.x + (_to.x - _from.x) * step / steps - r.left;
+-	task->dy = _from.y + (_to.y - _from.y) * step / steps - r.top;
++	task->dx = _from.x + (_to.x - _from.x) * static_cast<int64>(step) / steps - r.left;
++	task->dy = _from.y + (_to.y - _from.y) * static_cast<int64>(step) / steps - r.top;
+ 	if (step == steps)
+ 		notifyMotion(runtime, EventIDs::kMotionEnded);
+ 	else {
+@@ -2011,6 +2046,11 @@
+ 		return kVThreadReturn;
+ 	}
+ 	if (_executeWhen.respondsTo(msg->getEvent())) {
++		// A peer timer can reissue Execute on the same tick. Replacing
++		// a due loop here would starve it when both periods match.
++		if (_looping && _scheduledEvent && _scheduledEvent->getScheduledTime() <= runtime->getPlayTime())
++			return kVThreadReturn;
++
+ 		// 0-time events are not allowed
+ 		uint32 realMilliseconds = _milliseconds;
+ 		if (realMilliseconds == 0)
+@@ -3404,7 +3444,7 @@
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 
+-	return writeRefAttribute(thread, result, attrib);
++	return VariableModifier::writeRefAttribute(thread, result, attrib);
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -3519,7 +3559,7 @@
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 
+-	return writeRefAttribute(thread, writeProxy, attrib);
++	return VariableModifier::writeRefAttribute(thread, writeProxy, attrib);
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+diff --git a/engines/mtropolis/modifiers.h b/engines/mtropolis/modifiers.h
+--- a/engines/mtropolis/modifiers.h
++++ b/engines/mtropolis/modifiers.h
+@@ -1118,6 +1118,8 @@
+ 
+ 	IModifierContainer *getChildContainer() override;
+ 
++	IModifierContainer *getMessagePropagationContainer() override { return this; }
++
+ 	bool isCompoundVariable() const override { return true; }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+diff --git a/engines/mtropolis/mtropolis.h b/engines/mtropolis/mtropolis.h
+--- a/engines/mtropolis/mtropolis.h
++++ b/engines/mtropolis/mtropolis.h
+@@ -67,6 +67,7 @@
+ 	bool namedSave(ISaveWriter *writer, const Graphics::Surface *screenshotOverride, const Common::String &fileName) override;
+ 	bool autoSave(ISaveWriter *writer) override;
+ 	bool promptLoad(ISaveReader *reader) override;
++	bool namedSaveExists(const Common::String &fileName) override;
+ 	bool namedLoad(ISaveReader *reader, const Common::String &fileName) override;
+ 
+ 	const Graphics::Surface *getSavegameScreenshot() const;
+diff --git a/engines/mtropolis/plugin/hoologic.cpp b/engines/mtropolis/plugin/hoologic.cpp
+--- a/engines/mtropolis/plugin/hoologic.cpp
++++ b/engines/mtropolis/plugin/hoologic.cpp
+@@ -22,11 +22,80 @@
+ #include "mtropolis/plugin/hoologic.h"
+ #include "mtropolis/plugins.h"
+ 
++#include "graphics/managed_surface.h"
++#include "common/config-manager.h"
++#include "common/savefile.h"
++#include "common/system.h"
++#include "common/util.h"
++#include "image/bmp.h"
+ namespace MTropolis {
+ 
+ namespace Hoologic {
+ 
+-BitmapVariableModifier::BitmapVariableModifier() {
++class BitmapStorage : public VariableStorage {
++public:
++	Common::SharedPtr<BitmapSlot> slot{new BitmapSlot()};
++
++	Common::SharedPtr<ModifierSaveLoad> getSaveLoad(Runtime *runtime) override {
++		return Common::SharedPtr<ModifierSaveLoad>();
++	}
++
++	Common::SharedPtr<VariableStorage> clone() const override {
++		Common::SharedPtr<BitmapStorage> copy(new BitmapStorage());
++		copy->slot->pixels = slot->pixels;
++		return copy;
++	}
++};
++
++BitmapVariableModifier::BitmapVariableModifier() : VariableModifier(Common::SharedPtr<VariableStorage>(new BitmapStorage())) {
++}
++
++Common::SharedPtr<BitmapSlot> BitmapVariableModifier::getBitmapSlot() const {
++	return static_cast<BitmapStorage *>(_storage.get())->slot;
++}
++
++bool BitmapVariableModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "object") {
++		varGetValue(result);
++		return true;
++	}
++	if (attrib == "width" || attrib == "height") {
++		const auto &pixels = getBitmapSlot()->pixels;
++		result.setInt(pixels ? (attrib == "width" ? pixels->w : pixels->h) : 0);
++		return true;
++	}
++	return VariableModifier::readAttribute(thread, result, attrib);
++}
++
++bool BitmapVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() == DynamicValueTypes::kNull) {
++		getBitmapSlot()->pixels.reset();
++		return true;
++	}
++	if (value.getType() != DynamicValueTypes::kObject)
++		return false;
++	auto obj = value.getObject().object.lock();
++	if (!obj || !obj->isModifier())
++		return false;
++	auto source = static_cast<Modifier *>(obj.get())->getBitmapSlot();
++	if (!source)
++		return false;
++	getBitmapSlot()->pixels = source->pixels;
++	return true;
++}
++
++void BitmapVariableModifier::varGetValue(DynamicValue &dest) const {
++	if (getBitmapSlot()->pixels)
++		dest.setObject(getSelfReference());
++	else
++		dest.clear();
++}
++
++static VisualElement *getVisualOwner(Modifier *modifier) {
++	Structural *owner = modifier->findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return nullptr;
++	return static_cast<VisualElement *>(owner);
+ }
+ 
+ BitmapVariableModifier::~BitmapVariableModifier() {
+@@ -68,18 +137,44 @@
+ }
+ 
+ bool CaptureBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::CaptureBitmapModifier &data) {
+-	return true;
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &ref = data.unknown2VarRef;
++	if (ref.type != Data::PlugInTypeTaggedValue::kVariableReference)
++		return false;
++	_bitmap = VarReference(ref.value.asVarRefGUID, "");
++	return true;
++}
++
++void CaptureBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void CaptureBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
+ }
+ 
+ bool CaptureBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState CaptureBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto *owner = getVisualOwner(this);
++	auto variable = _bitmap.resolution.lock();
++	auto slot = variable ? variable->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (owner && slot) {
++		// A copy made in the same event chain must see the next redraw.
++		// Allocate the shared result now and fill that surface in the compositor.
++		slot->pixels.reset(new Graphics::ManagedSurface());
++		owner->pendingCapture = slot;
++		runtime->setSceneGraphDirty();
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void CaptureBitmapModifier::disable(Runtime *runtime) {
++	if (auto *owner = getVisualOwner(this))
++		owner->pendingCapture.reset();
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -102,15 +197,85 @@
+ ImportBitmapModifier::~ImportBitmapModifier() {
+ }
+ 
++static Common::String bitmapFileName(const VarReference &path) {
++	auto var = path.resolution.lock();
++	if (!var || !var->isVariable())
++		return Common::String();
++	DynamicValue value;
++	static_cast<VariableModifier *>(var.get())->varGetValue(value);
++	if (value.getType() != DynamicValueTypes::kString)
++		return Common::String();
++	Common::String name = value.getString();
++	name.toLowercase();
++	// The player-relative path is a logical name. Keep it in the target's
++	// save namespace and never pass the project's path to the host.
++	if (!name.hasPrefix("<player>/") || name.size() <= 9 || name.size() > 120)
++		return Common::String();
++	name = name.substr(9);
++	for (uint i = 0; i < name.size(); ++i) {
++		if (name[i] == '/')
++			name.setChar('-', i);
++		else if (!Common::isAlnum(name[i]) && name[i] != '_')
++			return Common::String();
++	}
++	return ConfMan.getActiveDomainName() + ".bitmap-" + name + ".bmp";
++}
++
++static void importBitmap(Runtime *runtime, const Common::String &name, BitmapSlot &slot) {
++	Common::ScopedPtr<Common::InSaveFile> in(g_system->getSavefileManager()->openForLoading(name));
++	if (!in)
++		return;
++	// Only read the bounded, uncompressed BMPs written by this plug-in.
++	if (in->readUint16BE() != 0x424d || !in->seek(14) || in->readUint32LE() != 40)
++		return;
++	uint32 w = in->readUint32LE(), h = in->readUint32LE();
++	if (!w || !h || w > 4096 || h > 4096 || in->readUint16LE() != 1)
++		return;
++	uint16 depth = in->readUint16LE();
++	if ((depth != 8 && depth != 24) || in->readUint32LE() != 0 || !in->seek(0))
++		return;
++	Image::BitmapDecoder decoder;
++	if (!decoder.loadStream(*in) || !decoder.getSurface())
++		return;
++	Common::SharedPtr<Graphics::ManagedSurface> pixels(new Graphics::ManagedSurface(w, h, runtime->getRenderPixelFormat()));
++	pixels->blitFrom(*decoder.getSurface(), &decoder.getPalette());
++	slot.pixels = pixels;
++	runtime->setSceneGraphDirty();
++}
++
++void ImportBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++	_path.linkInternalReferences(scope);
++}
++
++void ImportBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
++	_path.visitInternalReferences(visitor);
++}
++
+ bool ImportBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::ImportBitmapModifier &data) {
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &path = data.unknown4VarRef;
++	const auto &bitmap = data.unknown5VarRef;
++	if (path.type == Data::PlugInTypeTaggedValue::kVariableReference && bitmap.type == Data::PlugInTypeTaggedValue::kVariableReference) {
++		_path = VarReference(path.value.asVarRefGUID, "");
++		_bitmap = VarReference(bitmap.value.asVarRefGUID, "");
++	}
+ 	return true;
+ }
+ 
+ bool ImportBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState ImportBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto var = _bitmap.resolution.lock();
++	auto slot = var ? var->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	Common::String name = bitmapFileName(_path);
++	if (!slot || name.empty())
++		return kVThreadReturn;
++	importBitmap(runtime, name, *slot);
+ 	return kVThreadReturn;
+ }
+ 
+@@ -138,18 +303,68 @@
+ }
+ 
+ bool DisplayBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::DisplayBitmapModifier &data) {
+-	return true;
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	if (data.removeWhen.type != Data::PlugInTypeTaggedValue::kEvent || !_removeWhen.load(data.removeWhen.value.asEvent))
++		return false;
++	const auto &ref = data.unknown3VarRef;
++	if (ref.type != Data::PlugInTypeTaggedValue::kVariableReference)
++		return false;
++	_bitmap = VarReference(ref.value.asVarRefGUID, "");
++	return true;
++}
++
++void DisplayBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void DisplayBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
+ }
+ 
+ bool DisplayBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt) || _removeWhen.respondsTo(evt);
+ }
+ 
+ VThreadState DisplayBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto *owner = getVisualOwner(this);
++	if (_removeWhen.respondsTo(msg->getEvent())) {
++		disable(runtime);
++		return kVThreadReturn;
++	}
++	auto variable = _bitmap.resolution.lock();
++	auto slot = variable ? variable->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (owner && slot) {
++		const Common::Rect &rect = owner->getRelativeRect();
++		if (!_applied)
++			_originalSize = Common::Point(rect.width(), rect.height());
++		_applied = true;
++		owner->displayedBitmap = slot;
++		if (slot->pixels && !slot->pixels->empty()) {
++			Common::Rect resized = rect;
++			resized.setWidth(slot->pixels->w);
++			resized.setHeight(slot->pixels->h);
++			owner->setRelativeRect(resized);
++			owner->bitmapOverride = slot->pixels;
++		}
++		runtime->setSceneGraphDirty();
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void DisplayBitmapModifier::disable(Runtime *runtime) {
++	if (!_applied)
++		return;
++	_applied = false;
++	if (auto *owner = getVisualOwner(this)) {
++		owner->displayedBitmap.reset();
++		owner->bitmapOverride.reset();
++		Common::Rect rect = owner->getRelativeRect();
++		rect.setWidth(_originalSize.x);
++		rect.setHeight(_originalSize.y);
++		owner->setRelativeRect(rect);
++		runtime->setSceneGraphDirty();
++	}
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -173,14 +388,60 @@
+ }
+ 
+ bool ScaleBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::ScaleBitmapModifier &data) {
+-	return true;
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &ref = data.unknown2VarRef;
++	if (ref.type != Data::PlugInTypeTaggedValue::kVariableReference)
++		return false;
++	_bitmap = VarReference(ref.value.asVarRefGUID, "");
++	if (data.unknown4Int.type != Data::PlugInTypeTaggedValue::kInteger)
++		return false;
++	_mode = data.unknown4Int.value.asInt;
++	return true;
++}
++
++void ScaleBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void ScaleBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
+ }
+ 
+ bool ScaleBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState ScaleBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto variable = _bitmap.resolution.lock();
++	auto slot = variable ? variable->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (!slot || !slot->pixels || slot->pixels->empty())
++		return kVThreadReturn;
++	const auto &image = slot->pixels;
++	const DynamicValue &value = msg->getValue();
++	int32 w, h;
++	if (value.getType() == DynamicValueTypes::kPoint) {
++		w = value.getPoint().x;
++		h = value.getPoint().y;
++	} else if (value.roundToInt(w))
++		h = w;
++	else
++		return kVThreadReturn;
++
++	if (_mode != 1) {
++		if (w > 10000 || h > 10000 || w < 0 || h < 0)
++			return kVThreadReturn;
++		w = image->w * w / 100;
++		h = image->h * h / 100;
++	}
++	w = MAX<int32>(1, w);
++	h = MAX<int32>(1, h);
++	if (w > 4096 || h > 4096 || (w == image->w && h == image->h))
++		return kVThreadReturn;
++	Common::SharedPtr<Graphics::ManagedSurface> scaled(new Graphics::ManagedSurface(w, h, image->format));
++	scaled->blitFrom(*image, Common::Rect(image->w, image->h), Common::Rect(w, h));
++	slot->pixels = scaled;
++	runtime->setSceneGraphDirty();
+ 	return kVThreadReturn;
+ }
+ 
+@@ -207,15 +468,45 @@
+ SaveBitmapModifier::~SaveBitmapModifier() {
+ }
+ 
++void SaveBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++	_path.linkInternalReferences(scope);
++}
++
++void SaveBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
++	_path.visitInternalReferences(visitor);
++}
++
+ bool SaveBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::SaveBitmapModifier &data) {
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &path = data.unknown5VarRef;
++	const auto &bitmap = data.unknown2VarRef;
++	if (path.type == Data::PlugInTypeTaggedValue::kVariableReference && bitmap.type == Data::PlugInTypeTaggedValue::kVariableReference) {
++		_path = VarReference(path.value.asVarRefGUID, "");
++		_bitmap = VarReference(bitmap.value.asVarRefGUID, "");
++	}
+ 	return true;
+ }
+ 
+ bool SaveBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState SaveBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto var = _bitmap.resolution.lock();
++	auto slot = var ? var->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	Common::String name = bitmapFileName(_path);
++	if (!slot || name.empty())
++		return kVThreadReturn;
++	if (slot->pixels && !slot->pixels->empty()) {
++		Common::ScopedPtr<Common::OutSaveFile> out(g_system->getSavefileManager()->openForSaving(name, false));
++		if (out && Image::writeBMP(*out, slot->pixels->rawSurface(), runtime->getGlobalPalette().getPalette()))
++			out->finalize();
++		if (!out || out->err())
++			warning("Failed to save mTropolis bitmap");
++	}
+ 	return kVThreadReturn;
+ }
+ 
+diff --git a/engines/mtropolis/plugin/hoologic.h b/engines/mtropolis/plugin/hoologic.h
+--- a/engines/mtropolis/plugin/hoologic.h
++++ b/engines/mtropolis/plugin/hoologic.h
+@@ -31,11 +31,15 @@
+ 
+ namespace Hoologic {
+ 
+-class BitmapVariableModifier : public Modifier {
++class BitmapVariableModifier : public VariableModifier {
+ public:
+ 	BitmapVariableModifier();
+ 	~BitmapVariableModifier();
+ 
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
++	bool varSetValue(MiniscriptThread *thread, const DynamicValue &value) override;
++	void varGetValue(DynamicValue &dest) const override;
++
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Hoologic::BitmapVariableModifier &data);
+ 
+ 	bool respondsToEvent(const Event &evt) const override;
+@@ -47,6 +51,8 @@
+ 	const char *debugGetTypeName() const override { return "BitmapVariable Modifier"; }
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
++
++	Common::SharedPtr<BitmapSlot> getBitmapSlot() const override;
+ 
+ private:
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+@@ -70,7 +76,13 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -92,7 +104,14 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
++	VarReference _path;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -114,7 +133,16 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++	Event _removeWhen;
++	Common::Point _originalSize;
++	bool _applied = false;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -136,7 +164,14 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
++	int32 _mode = 0;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -158,7 +193,14 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
++	VarReference _path;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+diff --git a/engines/mtropolis/plugin/hoologic_data.cpp b/engines/mtropolis/plugin/hoologic_data.cpp
+--- a/engines/mtropolis/plugin/hoologic_data.cpp
++++ b/engines/mtropolis/plugin/hoologic_data.cpp
+@@ -60,7 +60,7 @@
+ 	if (prefix.plugInRevision != 0)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+-	if (!unknown1Event.load(reader) || !unknown2VarRef.load(reader) || !unknown3VarRef.load(reader))
++	if (!unknown1Event.load(reader) || !removeWhen.load(reader) || !unknown3VarRef.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+ 	return kDataReadErrorNone;
+diff --git a/engines/mtropolis/plugin/hoologic_data.h b/engines/mtropolis/plugin/hoologic_data.h
+--- a/engines/mtropolis/plugin/hoologic_data.h
++++ b/engines/mtropolis/plugin/hoologic_data.h
+@@ -74,7 +74,7 @@
+ 
+ struct DisplayBitmapModifier : public PlugInModifierData {
+ 	PlugInTypeTaggedValue unknown1Event;
+-	PlugInTypeTaggedValue unknown2VarRef;
++	PlugInTypeTaggedValue removeWhen;
+ 	PlugInTypeTaggedValue unknown3VarRef;
+ protected:
+ 	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
+diff --git a/engines/mtropolis/plugin/standard.cpp b/engines/mtropolis/plugin/standard.cpp
+--- a/engines/mtropolis/plugin/standard.cpp
++++ b/engines/mtropolis/plugin/standard.cpp
+@@ -505,6 +505,20 @@
+ 	return true;
+ }
+ 
++bool ObjectReferenceVariableModifier::respondsToEvent(const Event &evt) const {
++	return _setToSourceParentWhen.respondsTo(evt);
++}
++
++VThreadState ObjectReferenceVariableModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	Common::SharedPtr<RuntimeObject> source = msg->getSource().lock();
++	RuntimeObject *parent = source ? getObjectParent(source.get()) : nullptr;
++	DynamicValue value;
++	if (parent)
++		value.setObject(parent->getSelfReference());
++	scriptSetObject(nullptr, value);
++	return kVThreadReturn;
++}
++
+ // Object reference variables are somewhat unusual in that they don't store a simple value,
+ // they instead have "object" and "path" attributes AND as a value, they resolve to the
+ // modifier itself.
+@@ -997,6 +1011,10 @@
+ 	return true;
+ }
+ 
++DynamicValueTypes::DynamicValueType ListVariableModifier::getPreferredContentType() const {
++	return static_cast<const ListVariableStorage *>(_storage.get())->_preferredContentType;
++}
++
+ bool ListVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
+ 	ListVariableStorage *storage = static_cast<ListVariableStorage *>(_storage.get());
+ 
+@@ -1061,6 +1079,14 @@
+ 	}
+ 
+ 	return true;
++}
++
++void ListVariableModifier::transposePoints() {
++	ListVariableStorage *storage = static_cast<ListVariableStorage *>(_storage.get());
++	if (storage->_list->getType() == DynamicValueTypes::kPoint) {
++		for (Common::Point &pt : storage->_list->getPoint())
++			SWAP(pt.x, pt.y);
++	}
+ }
+ 
+ void ListVariableModifier::varGetValue(DynamicValue &dest) const {
+diff --git a/engines/mtropolis/plugin/standard.h b/engines/mtropolis/plugin/standard.h
+--- a/engines/mtropolis/plugin/standard.h
++++ b/engines/mtropolis/plugin/standard.h
+@@ -173,6 +173,9 @@
+ public:
+ 	ObjectReferenceVariableModifier();
+ 
++	bool respondsToEvent(const Event &evt) const override;
++	VThreadState consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
++
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Standard::ObjectReferenceVariableModifier &data);
+ 	bool isObjectReferenceVariable() const override { return true; }
+ 
+@@ -276,6 +279,7 @@
+ class ListVariableModifier : public VariableModifier {
+ public:
+ 	ListVariableModifier();
++	void transposePoints();
+ 
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Standard::ListVariableModifier &data);
+ 
+@@ -283,6 +287,7 @@
+ 	void varGetValue(DynamicValue &dest) const override;
+ 
+ 	bool isListVariable() const override;
++	DynamicValueTypes::DynamicValueType getPreferredContentType() const;
+ 
+ 	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
+ 	bool readAttributeIndexed(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib, const DynamicValue &index) override;
+diff --git a/engines/mtropolis/plugin/thereware.cpp b/engines/mtropolis/plugin/thereware.cpp
+--- a/engines/mtropolis/plugin/thereware.cpp
++++ b/engines/mtropolis/plugin/thereware.cpp
+@@ -21,19 +21,80 @@
+ 
+ #include "mtropolis/plugin/thereware.h"
+ #include "mtropolis/plugins.h"
++#include "mtropolis/miniscript.h"
+ 
+ namespace MTropolis {
+ 
+ namespace Thereware {
+ 
+-RotatorModifier::RotatorModifier() {
++RotatorModifier::RotatorModifier() : _angle(0), _hasSize(false) {
+ }
+ 
+ RotatorModifier::~RotatorModifier() {
+ }
+ 
+ bool RotatorModifier::load(const PlugInModifierLoaderContext &context, const Data::Thereware::RotatorModifier &data) {
+-	return true;
++	if (data.unknown4Int.type == Data::PlugInTypeTaggedValue::kInteger)
++		_angle = data.unknown4Int.value.asInt;
++
++	// Offset from the sprite centre to the rotation axis (e.g. clock hands).
++	if (data.unknown7Point.type == Data::PlugInTypeTaggedValue::kPoint) {
++		const Data::Point &pt = data.unknown7Point.value.asPoint;
++		_pivot = Common::Point(pt.x, pt.y);
++	}
++	// The authored sprite dimensions differ from the square rotation canvas.
++	if (data.unknown19Point.type == Data::PlugInTypeTaggedValue::kPoint) {
++		const Data::Point &pt = data.unknown19Point.value.asPoint;
++		if (pt.x > 0 && pt.y > 0) {
++			_size = Common::Point(pt.x, pt.y);
++			_hasSize = true;
++		}
++	}
++	return true;
++}
++
++bool RotatorModifier::getRotation(double &degrees, Common::Point &size, Common::Point &pivot) const {
++	degrees = _angle;
++	size = _size;
++	pivot = _pivot;
++	return _hasSize;
++}
++
++bool RotatorModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "angle") {
++		result.setFloat(_angle);
++		return true;
++	}
++	if (attrib == "size") {
++		if (!_hasSize) {
++			Structural *owner = findStructuralOwner();
++			if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++				return false;
++			const Common::Rect &rect = static_cast<VisualElement *>(owner)->getRelativeRect();
++			_size = Common::Point(rect.width(), rect.height());
++			_hasSize = true;
++		}
++		result.setPoint(_size);
++		return true;
++	}
++	return Modifier::readAttribute(thread, result, attrib);
++}
++
++MiniscriptInstructionOutcome RotatorModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "angle") {
++		thread->getRuntime()->setSceneGraphDirty();
++		DynamicValueWriteFloatHelper<double>::create(&_angle, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	if (attrib == "size") {
++		DynamicValue initialSize;
++		if (!readAttribute(thread, initialSize, attrib))
++			return kMiniscriptInstructionOutcomeFailed;
++		thread->getRuntime()->setSceneGraphDirty();
++		DynamicValueWritePointHelper::create(&_size, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	return Modifier::writeRefAttribute(thread, result, attrib);
+ }
+ 
+ bool RotatorModifier::respondsToEvent(const Event &evt) const {
+@@ -68,18 +129,62 @@
+ }
+ 
+ bool TrackerModifier::load(const PlugInModifierLoaderContext &context, const Data::Thereware::TrackerModifier &data) {
++	// Observed mouse mode. The label's first word identifies a sibling
++	// Rotator in each instance of the shared behavior.
++	using Value = Data::PlugInTypeTaggedValue;
++	Event start, stop;
++	if (data.unknown1Event.type == Value::kEvent && start.load(data.unknown1Event.value.asEvent)
++			&& data.unknown2Event.type == Value::kEvent && stop.load(data.unknown2Event.value.asEvent)
++			&& start.eventType == EventIDs::kMouseDown && stop.eventType == EventIDs::kMouseUp
++			&& data.unknown3Label.type == Value::kLabel && data.unknown3Label.value.asLabel.superGroupID == 6
++			&& data.unknown5Int.type == Value::kInteger && data.unknown5Int.value.asInt == 0)
++		_rotatorID = data.unknown3Label.value.asLabel.labelID;
+ 	return true;
+ }
+ 
+ bool TrackerModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _rotatorID && (evt.eventType == EventIDs::kMouseDown || evt.eventType == EventIDs::kMouseUp ||
++			(_tracking && evt.eventType == EventIDs::kMouseTracking));
+ }
+ 
+ VThreadState TrackerModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	const EventIDs::EventID event = msg->getEvent().eventType;
++	if (event == EventIDs::kMouseDown)
++		_tracking = true;
++	if (!_tracking)
++		return kVThreadReturn;
++	if (event == EventIDs::kMouseUp)
++		_tracking = false;
++
++	Structural *owner = findStructuralOwner();
++	Common::SharedPtr<RuntimeObject> parent = getParent().lock();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual() || !parent || !parent->isModifier())
++		return kVThreadReturn;
++	IModifierContainer *siblings = static_cast<Modifier *>(parent.get())->getChildContainer();
++	if (!siblings || msg->getValue().getType() != DynamicValueTypes::kPoint)
++		return kVThreadReturn;
++
++	VisualElement *visual = static_cast<VisualElement *>(owner);
++	Common::Point delta = msg->getValue().getPoint() - visual->getCachedAbsoluteOrigin();
++	const Common::Rect &rect = visual->getRelativeRect();
++	delta.x -= rect.width() / 2;
++	delta.y -= rect.height() / 2;
++	if (delta.x || delta.y) {
++		double angle = atan2(-double(delta.y), double(delta.x)) * (180.0 / M_PI);
++		if (angle < 0)
++			angle += 360.0;
++		for (const auto &modifier : siblings->getModifiers()) {
++			if (modifier->getStaticGUID() == _rotatorID && modifier->setRotationAngle(angle)) {
++				runtime->setSceneGraphDirty();
++				break;
++			}
++		}
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void TrackerModifier::disable(Runtime *runtime) {
++	_tracking = false;
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+diff --git a/engines/mtropolis/plugin/thereware.h b/engines/mtropolis/plugin/thereware.h
+--- a/engines/mtropolis/plugin/thereware.h
++++ b/engines/mtropolis/plugin/thereware.h
+@@ -79,6 +79,11 @@
+ public:
+ 	RotatorModifier();
+ 	~RotatorModifier();
++	bool setRotationAngle(double degrees) override { _angle = degrees; return true; }
++	bool getRotation(double &degrees, Common::Point &size, Common::Point &pivot) const override;
++
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
++	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
+ 
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Thereware::RotatorModifier &data);
+ 
+@@ -93,6 +98,10 @@
+ #endif
+ 
+ private:
++	double _angle;
++	Common::Point _size;
++	Common::Point _pivot;
++	bool _hasSize;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -115,6 +124,9 @@
+ #endif
+ 
+ private:
++	uint32 _rotatorID = 0;
++	bool _tracking = false;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+diff --git a/engines/mtropolis/render.cpp b/engines/mtropolis/render.cpp
+--- a/engines/mtropolis/render.cpp
++++ b/engines/mtropolis/render.cpp
+@@ -237,7 +237,7 @@
+ 			item.element = visualElement;
+ 			item.sceneStackDepth = sceneStackDepth;
+ 
+-			if (visualElement->isVisible()) {
++			if (visualElement->isVisible() || !visualElement->pendingCapture.expired()) {
+ 				if (visualElement->isDirectToScreen())
+ 					directBucket.push_back(item);
+ 				else
+@@ -262,8 +262,39 @@
+ }
+ 
+ static void renderNormalElement(const RenderItem &item, Window *mainWindow) {
+-	item.element->render(mainWindow);
+-	item.element->finalizeRender();
++	auto *element = item.element;
++	auto display = element->displayedBitmap.lock();
++	if (display && display->pixels && !display->pixels->empty()) {
++		if (element->bitmapOverride != display->pixels) {
++			Common::Rect rect = element->getRelativeRect();
++			rect.setWidth(display->pixels->w);
++			rect.setHeight(display->pixels->h);
++			element->setRelativeRect(rect);
++		}
++		element->bitmapOverride = display->pixels;
++		element->displayedBitmap.reset();
++	}
++
++	const Common::Point origin = element->getCachedAbsoluteOrigin();
++	Graphics::ManagedSurface &surface = *mainWindow->getSurface();
++	if (element->isVisible() && element->bitmapOverride) {
++		const auto &image = element->bitmapOverride;
++		surface.blitFrom(*image, origin);
++	} else if (element->isVisible())
++		element->render(mainWindow);
++
++	auto capture = element->pendingCapture.lock();
++	if (capture && !element->isDirectToScreen()) {
++		element->pendingCapture.reset();
++		Common::Rect bounds = element->getRelativeRect();
++		bounds.moveTo(origin);
++		bounds.clip(Common::Rect(surface.w, surface.h));
++		if (!bounds.isEmpty() && capture->pixels && capture->pixels->empty()) {
++			capture->pixels->create(bounds.width(), bounds.height(), surface.format);
++			capture->pixels->blitFrom(surface, bounds, Common::Point(0, 0));
++		}
++	}
++	element->finalizeRender();
+ }
+ 
+ static void renderDirectElement(const RenderItem &item, Window *mainWindow) {
+diff --git a/engines/mtropolis/runtime.cpp b/engines/mtropolis/runtime.cpp
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -48,6 +48,7 @@
+ #include "mtropolis/modifier_factory.h"
+ #include "mtropolis/modifiers.h"
+ #include "mtropolis/render.h"
++#include "mtropolis/plugin/standard.h"
+ 
+ namespace MTropolis {
+ 
+@@ -354,22 +355,16 @@
+ ObjectRefRemapper::ObjectRefRemapper(const Common::HashMap<RuntimeObject *, RuntimeObject *> &objectRemaps) : _objectRemaps(objectRemaps) {
+ }
+ 
++// ObjectCloner has already replaced the owned children. Walk that new tree
++// after the entire mapping exists so sibling and forward references resolve.
+ void ObjectRefRemapper::visitChildStructuralRef(Common::SharedPtr<Structural> &structural) {
+-	RuntimeObject *obj = structural.get();
+-	if (obj) {
+-		Common::HashMap<RuntimeObject *, RuntimeObject *> ::const_iterator it = _objectRemaps.find(obj);
+-		if (it != _objectRemaps.end())
+-			structural = it->_value->getSelfReference().lock().staticCast<Structural>();
+-	}
++	if (structural)
++		structural->visitInternalReferences(this);
+ }
+ 
+ void ObjectRefRemapper::visitChildModifierRef(Common::SharedPtr<Modifier> &modifier) {
+-	RuntimeObject *obj = modifier.get();
+-	if (obj) {
+-		Common::HashMap<RuntimeObject *, RuntimeObject *>::const_iterator it = _objectRemaps.find(obj);
+-		if (it != _objectRemaps.end())
+-			modifier = it->_value->getSelfReference().lock().staticCast<Modifier>();
+-	}
++	if (modifier)
++		modifier->visitInternalReferences(this);
+ }
+ 
+ void ObjectRefRemapper::visitWeakStructuralRef(Common::WeakPtr<Structural> &structural) {
+@@ -2137,12 +2132,12 @@
+ MiniscriptInstructionOutcome DynamicValueWritePointHelper::write(MiniscriptThread *thread, const DynamicValue &value, void *objectRef, uintptr ptrOrOffset) {
+ 	DynamicValue derefValue = value.dereference();
+ 
+-	if (value.getType() != DynamicValueTypes::kPoint) {
++	if (derefValue.getType() != DynamicValueTypes::kPoint) {
+ 		thread->error("Can't set point to invalid type");
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 	}
+ 
+-	*static_cast<Common::Point *>(objectRef) = value.getPoint();
++	*static_cast<Common::Point *>(objectRef) = derefValue.getPoint();
+ 
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+@@ -2307,7 +2302,7 @@
+ void MessengerSendSpec::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
+ 	visitor->visitWeakModifierRef(_resolvedModifierDest);
+ 	visitor->visitWeakStructuralRef(_resolvedStructuralDest);
+-	visitor->visitWeakModifierRef(_resolvedVarSource);
++	with.visitInternalReferences(visitor);
+ }
+ 
+ void MessengerSendSpec::resolveDestination(Runtime *runtime, Modifier *sender, RuntimeObject *triggerSource, Common::WeakPtr<Structural> &outStructuralDest, Common::WeakPtr<Modifier> &outModifierDest, RuntimeObject *customDestination) const {
+@@ -3065,6 +3060,9 @@
+ #endif
+ 		DynamicValueWriteDiscardHelper::create(result);
+ 		return kMiniscriptInstructionOutcomeContinue;
++	} else if (attrib == "cursorhotspot") {
++		DynamicValueWritePointHelper::create(&_cursorHotspot, result);
++		return kMiniscriptInstructionOutcomeContinue;
+ 	} else if (attrib == "cursor" || attrib == "cursorelement") {
+ 		DynamicValueWriteFuncHelper<WorldManagerInterface, &WorldManagerInterface::setCursor, true>::create(this, result);
+ 		return kMiniscriptInstructionOutcomeContinue;
+@@ -3397,7 +3395,7 @@
+ 		result.setBool(_paused);
+ 		return true;
+ 	} else if (attrib == "loop") {
+-		result.setBool(_paused);
++		result.setBool(_loop);
+ 		return true;
+ 	} else if (attrib == "this") {
+ 		// Yes, "this" is an attribute
+@@ -3673,8 +3671,17 @@
+ 	return _children;
+ }
+ 
+-void Structural::addChild(const Common::SharedPtr<Structural>& child) {
+-	_children.push_back(child);
++void Structural::addChild(const Common::SharedPtr<Structural> &child, const Structural *after, bool prepend) {
++	size_t index = prepend ? 0 : _children.size();
++	if (after) {
++		for (size_t i = 0; i < _children.size(); ++i) {
++			if (_children[i].get() == after) {
++				index = i + 1;
++				break;
++			}
++		}
++	}
++	_children.insert_at(index, child);
+ 	child->setParent(this);
+ }
+ 
+@@ -3910,6 +3917,12 @@
+ 
+ 			CORO_AWAIT_MINISCRIPT(locals->writeProxy.pod.ifc->write(locals->miniscriptThread.get(), params->msg->getValue(), locals->writeProxy.pod.objectRef, locals->writeProxy.pod.ptrOrOffset));
+ 
++			CORO_RETURN;
++		CORO_ELSE_IF(params->msg->getEvent().eventType == EventIDs::kClone)
++			params->runtime->queueCloneObject(params->self->getSelfReference());
++			CORO_RETURN;
++		CORO_ELSE_IF(params->msg->getEvent().eventType == EventIDs::kKill)
++			params->runtime->queueKillObject(params->self->getSelfReference());
+ 			CORO_RETURN;
+ 		CORO_ELSE_IF(params->msg->getEvent().eventType == EventIDs::kAttribGet)
+ 			locals->attribID = params->msg->getEvent().eventInfo;
+@@ -4620,7 +4633,7 @@
+ 	_getSetAttribIDsToAttribName[AttributeIDs::kAttribVisible] = "visible";
+ 	_getSetAttribIDsToAttribName[AttributeIDs::kAttribLayer] = "layer";
+ 	_getSetAttribIDsToAttribName[AttributeIDs::kAttribPaused] = "paused";
+-	_getSetAttribIDsToAttribName[AttributeIDs::kAttribVisible] = "loop";
++	_getSetAttribIDsToAttribName[AttributeIDs::kAttribLoop] = "loop";
+ 	_getSetAttribIDsToAttribName[AttributeIDs::kAttribPosition] = "position";
+ 	_getSetAttribIDsToAttribName[AttributeIDs::kAttribWidth] = "width";
+ 	_getSetAttribIDsToAttribName[AttributeIDs::kAttribHeight] = "height";
+@@ -4654,6 +4667,12 @@
+ 	_realTime = timeMillis - _realTimeBase;
+ 	_playTime = timeMillis - _playTimeBase;
+ 
++	// Album's zero-interval object enumeration needs to finish its next
++	// iteration before it receives Parent Changed from the previous clone.
++	const bool deferParentChanges = _project && _project->getPlatform() == kProjectPlatformWindows && _project->getName() == "album41";
++	size_t readyParentChanges = _pendingParentChanges.size();
++	bool timersDrained = false;
++
+ 	for (;;) {
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+ 		if (_debugger && _debugger->isPaused())
+@@ -4800,7 +4819,16 @@
+ 		// - Parent Enabled -> Clone for each cloned object
+ 		// - Show for each cloned object that is visible
+ 		// - Hide -> Kill -> Parent Disabled for each killed object
+-		if (_pendingParentChanges.size() > 0) {
++		// Album delays structural changes during clone enumeration. A behavior
++		// must leave its old container before a subsequent Kill destroys it.
++		bool moveModifier = false;
++		if (deferParentChanges && !_pendingParentChanges.empty() && !_pendingKills.empty()) {
++			Common::SharedPtr<RuntimeObject> moving = _pendingParentChanges[0]._object.lock();
++			moveModifier = moving && moving->isModifier();
++		}
++		if (!_pendingParentChanges.empty() && (!deferParentChanges || moveModifier || (timersDrained && readyParentChanges))) {
++			if (deferParentChanges && readyParentChanges)
++				--readyParentChanges;
+ 			ObjectParentChange parentChange = _pendingParentChanges.remove_at(0);
+ 
+ 			RuntimeObject *obj = parentChange._object.lock().get();
+@@ -4825,12 +4853,20 @@
+ 			continue;
+ 		}
+ 
+-		if (_pendingShowClonedObject.size() > 0) {
++		if (!_pendingShowClonedObject.empty() && _pendingParentChanges.empty()) {
+ 			Structural *objectToShow = _pendingShowClonedObject.remove_at(0).lock().get();
+ 
+-			if (objectToShow && objectToShow->isElement() && static_cast<Element *>(objectToShow)->isVisual() && static_cast<VisualElement *>(objectToShow)->isVisible()) {
++			if (objectToShow && objectToShow->isElement() && static_cast<Element *>(objectToShow)->isVisual()) {
++				VisualElement *visual = static_cast<VisualElement *>(objectToShow);
++				// The library scene can be loaded without ever receiving a scene start.
++				// Initialize visible descendants of the copy after its parent is settled.
++				const auto &children = visual->getChildren();
++				for (size_t i = children.size(); i > 0; --i)
++					executeSceneChangeRecursiveVisibilityChange(children[i - 1].get(), true);
++				if (!visual->isVisible() && !visual->isVisibleByDefault())
++					continue;
+ 				Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kElementShow, 0), DynamicValue(), objectToShow->getSelfReference()));
+-				Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(msgProps, objectToShow, false, true, false));
++				Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(msgProps, objectToShow, false, false, true));
+ 				sendMessageOnVThread(dispatch);
+ 			}
+ 
+@@ -4999,6 +5035,11 @@
+ 				firstScheduledEvent->activate(this);
+ 				continue;
+ 			}
++		}
++
++		if (deferParentChanges && !timersDrained && readyParentChanges) {
++			timersDrained = true;
++			continue;
+ 		}
+ 
+ 		if (_collisionCheckTime < _playTime) {
+@@ -5432,7 +5473,12 @@
+ 		Structural *newParentStructural = static_cast<Structural *>(newParent);
+ 
+ 		oldParent->removeChild(structural.get());
+-		newParentStructural->addChild(structural);
++		// The scale's final Messenger queues the total after the weights.
++		// Reparented items must receive the cascade before that Messenger.
++		// Limit the inferred insertion order until verified in the editor.
++		const bool scale = _project && _project->getPlatform() == kProjectPlatformWindows
++			&& _project->getName() == "album41" && newParentStructural->getStaticGUID() == 0x1a0720;
++		newParentStructural->addChild(structural, nullptr, scale);
+ 
+ 		{
+ 			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kParentChanged, 0), DynamicValue(), structural->getSelfReference()));
+@@ -5490,9 +5536,13 @@
+ 		ObjectRefRemapper remapper(objectRemaps);
+ 		remapper.visitChildStructuralRef(structuralRef);
+ 
+-		structuralRef->getParent()->addChild(structuralRef);
+-
+-		_pendingPostCloneShowChecks.push_back(structuralRef);
++		// The clone's Previous Element and the original's Next Element must
++		// refer to one another even when the template has later siblings.
++		structuralRef->getParent()->addChild(structuralRef, static_cast<Structural *>(object));
++
++		// A library scene can be loaded without receiving its initial Show.
++		// Check default visibility after the clone has been initialized and reparented.
++		_pendingShowClonedObject.push_back(structuralRef);
+ 
+ 		{
+ 			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kClone, 0), DynamicValue(), structuralRef));
+@@ -7091,7 +7141,7 @@
+ 		for (size_t oldIndex = 0; oldIndex < oldCollidingElements.size();) {
+ 			Common::SharedPtr<VisualElement> oldColElement = oldCollidingElements[oldIndex].lock();
+ 			if (oldColElement.get() == nullptr) {
+-				collidingElements.remove_at(oldIndex);
++				oldCollidingElements.remove_at(oldIndex);
+ 				continue;
+ 			}
+ 
+@@ -7138,10 +7188,11 @@
+ 		return;
+ 
+ 	Common::Point elementPos = element->getGlobalPosition();
+-	if (elementPos != _cachedMousePosition) {
++	const Common::Point target = _cachedMousePosition - _worldManagerInterface->getCursorHotspot();
++	if (elementPos != target) {
+ 		VisualElement::OffsetTranslateTaskData *taskData = _vthread->pushTask("VisualElement::offsetTranslateTask", element.get(), &VisualElement::offsetTranslateTask);
+-		taskData->dx = _cachedMousePosition.x - elementPos.x;
+-		taskData->dy = _cachedMousePosition.y - elementPos.y;
++		taskData->dx = target.x - elementPos.x;
++		taskData->dy = target.y - elementPos.y;
+ 	}
+ }
+ 
+@@ -7257,12 +7308,12 @@
+ 		uint contacts = 0;
+ 		if (delta.x < 0) {
+ 			int16 edge = mustBeCompletelyOutside ? thisRect.right : thisRect.left;
+-			if (edge < 0)
++			if (mustBeCompletelyOutside ? edge <= 0 : edge < 0)
+ 				contacts |= IBoundaryDetector::kEdgeLeft;
+ 		}
+ 		if (delta.y < 0) {
+ 			int16 edge = mustBeCompletelyOutside ? thisRect.bottom : thisRect.top;
+-			if (edge < 0)
++			if (mustBeCompletelyOutside ? edge <= 0 : edge < 0)
+ 				contacts |= IBoundaryDetector::kEdgeTop;
+ 		}
+ 		if (delta.x > 0) {
+@@ -7516,6 +7567,17 @@
+ }
+ 
+ void Runtime::addSceneStateTransition(const HighLevelSceneTransition &transition) {
++	// Rapid clicks during Album's fades can request the same page repeatedly
++	// before the first request is executed. Keep the first pending request.
++	if (_project && _project->getPlatform() == kProjectPlatformWindows && _project->getName() == "album41"
++			&& transition.type == HighLevelSceneTransition::kTypeChangeToScene
++			&& !transition.addToDestinationScene && !transition.addToReturnList && !_pendingSceneTransitions.empty()) {
++		const HighLevelSceneTransition &pending = _pendingSceneTransitions.back();
++		if (pending.type == transition.type && pending.scene == transition.scene
++				&& !pending.addToDestinationScene && !pending.addToReturnList)
++			return;
++	}
++
+ 	_pendingSceneTransitions.push_back(transition);
+ }
+ 
+@@ -7908,6 +7970,276 @@
+ 	}
+ 
+ 	return Structural::writeRefAttribute(thread, result, attrib);
++}
++
++// Album ships native modifier records for its page index and factory state.
++static bool readAlbumNativePlugin(Data::DataReader &reader, Data::PlugInModifier &header) {
++	uint32 type;
++	uint16 revision;
++	return reader.readMultiple(type, revision) && type == Data::DataObjectTypes::kPlugInModifier && revision == 1001
++		&& static_cast<Data::DataObject &>(header).load(Data::DataObjectTypes::kPlugInModifier, revision, reader) == Data::kDataReadErrorNone;
++}
++
++static bool readAlbumNativeList(Data::DataReader &reader, int64 fileEnd, const Data::PlugInModifier &header,
++		DynamicValueTypes::DynamicValueType expectedType, DynamicList &list) {
++	typedef Data::Standard::ListVariableModifier ListData;
++	typedef Data::PlugInTypeTaggedValue Tagged;
++	const int64 end = reader.tell() + header.subObjectSize;
++	uint16 unknown, persistentTag, persistent, countTag;
++	uint32 contentType, count;
++	// Native saves include the count and values even when the stored flag is zero.
++	if (Common::String(header.modifierName) != "ListMod" || header.plugInRevision != 3 || end > fileEnd
++			|| header.subObjectSize < 20 || !reader.readMultiple(unknown, contentType) || !reader.skip(4)
++			|| !reader.readMultiple(persistentTag, persistent, countTag, count)
++			|| persistentTag != Tagged::kBoolean || persistent > 1 || countTag != Tagged::kInteger)
++		return false;
++
++	DynamicValueTypes::DynamicValueType type;
++	uint16 valueTag, minValueSize;
++	switch (contentType) {
++	case ListData::kContentsTypeInteger:
++		type = DynamicValueTypes::kInteger;
++		valueTag = Tagged::kInteger;
++		minValueSize = 6;
++		break;
++	case ListData::kContentsTypePoint:
++		type = DynamicValueTypes::kPoint;
++		valueTag = Tagged::kPoint;
++		minValueSize = 6;
++		break;
++	case ListData::kContentsTypeString:
++		type = DynamicValueTypes::kString;
++		valueTag = Tagged::kString;
++		minValueSize = 10;
++		break;
++	case ListData::kContentsTypeObject:
++		if (count != 0 || expectedType != DynamicValueTypes::kObject || reader.tell() != end)
++			return false;
++		list.forceType(DynamicValueTypes::kObject);
++		return true;
++	case ListData::kContentsTypeVector:
++		type = DynamicValueTypes::kVector;
++		valueTag = 0x10;
++		minValueSize = 26;
++		break;
++	case ListData::kContentsTypeBoolean:
++		type = DynamicValueTypes::kBoolean;
++		valueTag = Tagged::kBoolean;
++		minValueSize = 4;
++		break;
++	default:
++		return false;
++	}
++
++	if (type != expectedType || count > (end - reader.tell()) / minValueSize)
++		return false;
++
++	list.forceType(type);
++	for (uint32 i = 0; i < count; ++i) {
++		uint16 tag;
++		if (end - reader.tell() < minValueSize || !reader.readU16(tag) || tag != valueTag)
++			return false;
++
++		DynamicValue value;
++		switch (type) {
++		case DynamicValueTypes::kInteger: {
++			int32 number;
++			if (!reader.readS32(number))
++				return false;
++			value.setInt(number);
++			break;
++		}
++		case DynamicValueTypes::kPoint: {
++			Data::Point point;
++			if (!point.load(reader))
++				return false;
++			value.setPoint(Common::Point(point.x, point.y));
++			break;
++		}
++		case DynamicValueTypes::kString: {
++			uint32 nominalLength, length;
++			Common::String string;
++			if (!reader.readMultiple(nominalLength, length) || length > end - reader.tell()
++					|| !reader.readTerminatedStr(string, length))
++				return false;
++			value.setString(string);
++			break;
++		}
++		case DynamicValueTypes::kVector: {
++			// Native ListMod vectors carry an additional component, zero in SAUVE.
++			Common::XPFloat angle, extra, magnitude;
++			if (!reader.readMultiple(angle, extra, magnitude) || extra.toDouble() != 0.0)
++				return false;
++			AngleMagVector vector;
++			vector.angleDegrees = angle.toDouble() * (180 / M_PI);
++			vector.magnitude = magnitude.toDouble();
++			if (!isfinite(vector.angleDegrees) || !isfinite(vector.magnitude))
++				return false;
++			value.setVector(vector);
++			break;
++		}
++		case DynamicValueTypes::kBoolean: {
++			uint16 flag;
++			if (!reader.readU16(flag) || flag > 1)
++				return false;
++			value.setBool(flag != 0);
++			break;
++		}
++		default:
++			return false;
++		}
++		if (!list.setAtIndex(i, value))
++			return false;
++	}
++	return reader.tell() == end;
++}
++
++bool Project::loadAlbumPageLists(Modifier &target) {
++	if (!target.isCompoundVariable())
++		return false;
++
++	const auto &children = target.getChildContainer()->getModifiers();
++	if (children.size() != 2 || children[0]->getName() != "chemin" || children[1]->getName() != "nom")
++		return false;
++
++	Standard::ListVariableModifier *variables[2];
++	for (uint i = 0; i < 2; ++i) {
++		if (!children[i]->isVariable() || !static_cast<VariableModifier *>(children[i].get())->isListVariable())
++			return false;
++		variables[i] = static_cast<Standard::ListVariableModifier *>(children[i].get());
++		if (variables[i]->getPreferredContentType() != DynamicValueTypes::kString)
++			return false;
++	}
++
++	Common::ScopedPtr<Common::SeekableReadStream> file(_rootArchive->createReadStreamForMember(_projectRootDir.appendComponent("liste_pages")));
++	if (!file)
++		return false;
++
++	Data::DataReader reader(0, *file, Data::kDataFormatWindows, _runtimeVersion, false);
++	uint32 prefix, type;
++	uint16 revision;
++	Data::CompoundVariableModifier compound;
++	if (!reader.readMultiple(prefix, type, revision) || prefix != 0 || type != Data::DataObjectTypes::kCompoundVariableModifier
++			|| static_cast<Data::DataObject &>(compound).load(Data::DataObjectTypes::kCompoundVariableModifier, revision, reader) != Data::kDataReadErrorNone
++			|| compound.guid != target.getStaticGUID() || compound.numChildren != 2)
++		return false;
++
++	Common::SharedPtr<DynamicList> paths(new DynamicList());
++	Common::SharedPtr<DynamicList> names(new DynamicList());
++	Data::PlugInModifier pathsHeader, namesHeader;
++	if (!readAlbumNativePlugin(reader, pathsHeader) || !readAlbumNativeList(reader, file->size(), pathsHeader, DynamicValueTypes::kString, *paths)
++			|| !readAlbumNativePlugin(reader, namesHeader) || !readAlbumNativeList(reader, file->size(), namesHeader, DynamicValueTypes::kString, *names)
++			|| reader.tell() != file->size())
++		return false;
++
++	DynamicValue value;
++	value.setList(paths);
++	variables[0]->varSetValue(nullptr, value);
++	value.setList(names);
++	variables[1]->varSetValue(nullptr, value);
++	debug(1, "Loaded Album page index (%u paths, %u names)", static_cast<uint>(paths->getSize()), static_cast<uint>(names->getSize()));
++	return true;
++}
++
++bool Project::loadAlbumLabText(Modifier &target) {
++	if (!target.isVariable() || !static_cast<VariableModifier &>(target).isListVariable() || target.getName() != "l_texte")
++		return false;
++	Standard::ListVariableModifier &variable = static_cast<Standard::ListVariableModifier &>(target);
++	if (variable.getPreferredContentType() != DynamicValueTypes::kString)
++		return false;
++
++	Common::ScopedPtr<Common::SeekableReadStream> file(_rootArchive->createReadStreamForMember(_projectRootDir.appendComponent("TEXTES_LABO.DAT")));
++	if (!file)
++		return false;
++
++	// The exported list has its own GUID, distinct from the scene's l_texte.
++	Data::DataReader reader(0, *file, Data::kDataFormatWindows, _runtimeVersion, false);
++	uint32 prefix;
++	Data::PlugInModifier header;
++	Common::SharedPtr<DynamicList> lines(new DynamicList());
++	if (!reader.readU32(prefix) || prefix != 0 || !readAlbumNativePlugin(reader, header)
++			|| !readAlbumNativeList(reader, file->size(), header, DynamicValueTypes::kString, *lines)
++			|| reader.tell() != file->size())
++		return false;
++
++	DynamicValue value;
++	value.setList(lines);
++	if (!variable.varSetValue(nullptr, value))
++		return false;
++	debug(1, "Loaded Album laboratory text (%u strings)", static_cast<uint>(lines->getSize()));
++	return true;
++}
++
++bool Project::loadAlbumFactoryState(Modifier &target) {
++	if (!target.isCompoundVariable())
++		return false;
++
++	const auto &children = target.getChildContainer()->getModifiers();
++	Common::ScopedPtr<Common::SeekableReadStream> file(_rootArchive->createReadStreamForMember(_projectRootDir.appendComponent("SAUVE")));
++	if (!file)
++		return false;
++
++	Data::DataReader reader(0, *file, Data::kDataFormatWindows, _runtimeVersion, false);
++	uint32 prefix, type;
++	uint16 revision;
++	Data::CompoundVariableModifier compound;
++	if (!reader.readMultiple(prefix, type, revision) || prefix != 0 || type != Data::DataObjectTypes::kCompoundVariableModifier
++			|| static_cast<Data::DataObject &>(compound).load(Data::DataObjectTypes::kCompoundVariableModifier, revision, reader) != Data::kDataReadErrorNone
++			|| compound.guid != target.getStaticGUID() || compound.numChildren != children.size())
++		return false;
++
++	Common::Array<DynamicValue> values;
++	values.resize(children.size());
++	for (uint i = 0; i < children.size(); ++i) {
++		Modifier *child = children[i].get();
++		if (!child->isVariable())
++			return false;
++
++		if (child->getStaticGUID() == 0x19fbd1 && child->getName() == "page") {
++			Data::IntegerVariableModifier integer;
++			if (!reader.readMultiple(type, revision) || type != Data::DataObjectTypes::kIntegerVariableModifier || revision != 1000
++					|| static_cast<Data::DataObject &>(integer).load(Data::DataObjectTypes::kIntegerVariableModifier, revision, reader) != Data::kDataReadErrorNone
++					|| integer.modHeader.guid != child->getStaticGUID())
++				return false;
++			values[i].setInt(integer.value);
++			continue;
++		}
++
++		Data::PlugInModifier header;
++		if (!readAlbumNativePlugin(reader, header) || header.guid != child->getStaticGUID())
++			return false;
++
++		auto *variable = static_cast<VariableModifier *>(child);
++		if (variable->isListVariable()) {
++			const auto *listVar = static_cast<const Standard::ListVariableModifier *>(variable);
++			Common::SharedPtr<DynamicList> list(new DynamicList());
++			if (!readAlbumNativeList(reader, file->size(), header, listVar->getPreferredContentType(), *list))
++				return false;
++			values[i].setList(list);
++		} else {
++			// The factory Case reference is explicitly empty. Reject other native
++			// ObjRefP payloads until their path format is needed and understood.
++			typedef Data::PlugInTypeTaggedValue Tagged;
++			uint16 eventTag, markerTag, pathTag;
++			uint32 eventID, eventInfo, marker, nominalLength, length;
++			uint8 terminator;
++			if (child->getStaticGUID() != 0x1a1e2c || child->getName() != "Case"
++					|| Common::String(header.modifierName) != "ObjRefP" || header.plugInRevision != 2 || header.subObjectSize != 27
++					|| !reader.readMultiple(eventTag, eventID, eventInfo, markerTag, marker, pathTag, nominalLength, length, terminator)
++					|| eventTag != Tagged::kEvent || markerTag != Tagged::kInteger || marker != 1 || pathTag != Tagged::kString
++					|| nominalLength != 1 || length != 1 || terminator != 0)
++				return false;
++		}
++	}
++
++	if (reader.tell() != file->size())
++		return false;
++
++	for (uint i = 0; i < children.size(); ++i)
++		static_cast<VariableModifier *>(children[i].get())->varSetValue(nullptr, values[i]);
++
++	debug(1, "Restored Album factory SAUVE (%u variables)", static_cast<uint>(children.size()));
++	return true;
+ }
+ 
+ void Project::loadFromDescription(const ProjectDescription &desc, const Hacks &hacks) {
+@@ -9454,6 +9786,9 @@
+ 	} else if (attrib == "direct") {
+ 		DynamicValueWriteFuncHelper<VisualElement, &VisualElement::scriptSetDirect, true>::create(this, writeProxy);
+ 		return kMiniscriptInstructionOutcomeContinue;
++	} else if (attrib == "globalposition") {
++		DynamicValueWriteOrRefAttribFuncHelper<VisualElement, &VisualElement::scriptSetGlobalPosition, &VisualElement::scriptWriteRefGlobalPositionAttribute>::create(this, writeProxy);
++		return kMiniscriptInstructionOutcomeContinue;
+ 	} else if (attrib == "position") {
+ 		DynamicValueWriteOrRefAttribFuncHelper<VisualElement, &VisualElement::scriptSetPosition, &VisualElement::scriptWriteRefPositionAttribute>::create(this, writeProxy);
+ 		return kMiniscriptInstructionOutcomeContinue;
+@@ -9565,7 +9900,6 @@
+ 
+ 		if (targetPoint.y > maxY)
+ 			targetPoint.y = maxY;
+-
+ 	}
+ 
+ 	if (_hooks)
+@@ -9656,7 +9990,6 @@
+ #endif
+ 
+ MiniscriptInstructionOutcome VisualElement::scriptSetVisibility(MiniscriptThread *thread, const DynamicValue &result) {
+-	// FIXME: Need to make this fire Show/Hide events??
+ 	if (result.getType() == DynamicValueTypes::kBoolean) {
+ 		const bool targetValue = result.getBool();
+ 
+@@ -9666,8 +9999,11 @@
+ 		_visibleByDefault = targetValue;
+ 
+ 		if (_visible != targetValue) {
+-			_visible = targetValue;
+-			thread->getRuntime()->setSceneGraphDirty();
++			ChangeFlagTaskData change;
++			change.desiredFlag = targetValue;
++			change.runtime = thread->getRuntime();
++			changeVisibilityTask(change);
++			return kMiniscriptInstructionOutcomeYieldToVThread;
+ 		}
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+@@ -9698,6 +10034,35 @@
+ 	return kMiniscriptInstructionOutcomeFailed;
+ }
+ 
++MiniscriptInstructionOutcome VisualElement::scriptSetGlobalPosition(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() != DynamicValueTypes::kPoint)
++		return kMiniscriptInstructionOutcomeFailed;
++
++	DynamicValue local;
++	local.setPoint(value.getPoint() - getParentOrigin());
++	return scriptSetPosition(thread, local);
++}
++
++MiniscriptInstructionOutcome VisualElement::scriptSetGlobalPositionX(MiniscriptThread *thread, const DynamicValue &value) {
++	int32 coordinate = 0;
++	if (!value.roundToInt(coordinate))
++		return kMiniscriptInstructionOutcomeFailed;
++
++	DynamicValue local;
++	local.setInt(coordinate - getParentOrigin().x);
++	return scriptSetPositionX(thread, local);
++}
++
++MiniscriptInstructionOutcome VisualElement::scriptSetGlobalPositionY(MiniscriptThread *thread, const DynamicValue &value) {
++	int32 coordinate = 0;
++	if (!value.roundToInt(coordinate))
++		return kMiniscriptInstructionOutcomeFailed;
++
++	DynamicValue local;
++	local.setInt(coordinate - getParentOrigin().y);
++	return scriptSetPositionY(thread, local);
++}
++
+ MiniscriptInstructionOutcome VisualElement::scriptSetPosition(MiniscriptThread *thread, const DynamicValue &value) {
+ 	if (value.getType() == DynamicValueTypes::kPoint) {
+ 		Common::Point destPoint = value.getPoint();
+@@ -9821,6 +10186,7 @@
+ 	if (!value.roundToInt(asInteger))
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 
++	asInteger = MAX<int32>(0, asInteger);
+ 	if (_rect.right - _rect.left != asInteger) {
+ 		_rect.right = _rect.left + asInteger;
+ 
+@@ -9835,6 +10201,9 @@
+ 	if (!value.roundToInt(asInteger))
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 
++	// Album's Factory gauge requests a negative height on the last parcel.
++	// Keep empty elements valid for rendering and collision tests.
++	asInteger = MAX<int32>(0, asInteger);
+ 	if (_rect.bottom - _rect.top != asInteger) {
+ 		_rect.bottom = _rect.top + asInteger;
+ 
+@@ -9864,6 +10233,18 @@
+ 	}
+ 
+ 	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome VisualElement::scriptWriteRefGlobalPositionAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) {
++	if (attrib == "x") {
++		DynamicValueWriteFuncHelper<VisualElement, &VisualElement::scriptSetGlobalPositionX, true>::create(this, writeProxy);
++		return kMiniscriptInstructionOutcomeContinue;
++	} else if (attrib == "y") {
++		DynamicValueWriteFuncHelper<VisualElement, &VisualElement::scriptSetGlobalPositionY, true>::create(this, writeProxy);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++
++	return kMiniscriptInstructionOutcomeFailed;
+ }
+ 
+ MiniscriptInstructionOutcome VisualElement::scriptWriteRefPositionAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) {
+@@ -10283,7 +10664,6 @@
+ 		return true;
+ 	}
+ 
+-	// Behavior children are addressable even when message propagation is off.
+ 	if (isBehavior()) {
+ 		for (const auto &child : getChildContainer()->getModifiers()) {
+ 			if (caseInsensitiveEqual(child->getName(), attrib)) {
+@@ -10298,7 +10678,14 @@
+ 
+ MiniscriptInstructionOutcome Modifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib) {
+ 	if (attrib == "parent") {
+-		DynamicValueWriteObjectHelper::create(_parent.lock().get(), writeProxy);
++		// Direct assignments reparent the modifier. Chained writes target its parent.
++		return RuntimeObject::writeRefAttribute(thread, writeProxy, attrib);
++	} else if (attrib == "element") {
++		Structural *owner = findStructuralOwner();
++		if (!owner)
++			return kMiniscriptInstructionOutcomeFailed;
++
++		DynamicValueWriteObjectHelper::create(owner, writeProxy);
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	} else if (attrib == "name") {
+ 		DynamicValueWriteStringHelper::create(&_name, writeProxy);
+@@ -10546,6 +10933,13 @@
+ }
+ 
+ bool VariableModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	// Album's placer_photo0 reads .object on a string containing an absolute project path.
++	if (attrib == "object" && getStaticGUID() == 0x1a2677 && getName() == "v_self"
++			&& thread->getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows
++			&& thread->getRuntime()->getProject()->getName() == "album41") {
++		varGetValue(result);
++		return result.getType() == DynamicValueTypes::kString;
++	}
+ 	if (attrib == "value") {
+ 		varGetValue(result);
+ 		return true;
+diff --git a/engines/mtropolis/runtime.h b/engines/mtropolis/runtime.h
+--- a/engines/mtropolis/runtime.h
++++ b/engines/mtropolis/runtime.h
+@@ -1137,7 +1137,6 @@
+ 	LinkType _linkType;
+ 	Common::WeakPtr<Structural> _resolvedStructuralDest;
+ 	Common::WeakPtr<Modifier> _resolvedModifierDest;
+-	Common::WeakPtr<Modifier> _resolvedVarSource;
+ 
+ private:
+ 	void resolveHierarchyStructuralDestination(Runtime *runtime, Modifier *sender, Common::WeakPtr<Structural> &outStructuralDest, Common::WeakPtr<Modifier> &outModifierDest, bool (*compareFunc)(Structural *structural)) const;
+@@ -2133,6 +2132,7 @@
+ class WorldManagerInterface : public RuntimeObject {
+ public:
+ 	WorldManagerInterface();
++	const Common::Point &getCursorHotspot() const { return _cursorHotspot; }
+ 
+ 	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
+ 	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
+@@ -2145,6 +2145,7 @@
+ 	MiniscriptInstructionOutcome setWinSndBufferSize(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome setCursor(MiniscriptThread *thread, const DynamicValue &value);
+ 
++	Common::Point _cursorHotspot;
+ 	int32 _opInt;
+ 	bool _gameMode;
+ 	bool _combineRedraws;
+@@ -2216,7 +2217,7 @@
+ 	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
+ 
+ 	const Common::Array<Common::SharedPtr<Structural> > &getChildren() const;
+-	void addChild(const Common::SharedPtr<Structural> &child);
++	void addChild(const Common::SharedPtr<Structural> &child, const Structural *after = nullptr, bool prepend = false);
+ 	void removeAllChildren();
+ 	void removeAllModifiers();
+ 	void removeChild(Structural *child);
+@@ -2488,6 +2489,9 @@
+ 	Common::SharedPtr<Modifier> findGlobalVarWithName(const Common::String &name) const;
+ 	void materializeGlobalVariables(Runtime *runtime, ObjectLinkingScope *scope);
+ 
++	bool loadAlbumPageLists(Modifier &target);
++	bool loadAlbumFactoryState(Modifier &target);
++	bool loadAlbumLabText(Modifier &target);
+ 	const ProjectPresentationSettings &getPresentationSettings() const;
+ 
+ 	bool isProject() const override;
+@@ -2833,6 +2837,10 @@
+ 	bool _isDirty;
+ };
+ 
++struct BitmapSlot {
++	Common::SharedPtr<Graphics::ManagedSurface> pixels;
++};
++
+ class VisualElement : public Element {
+ public:
+ 	VisualElement();
+@@ -2875,6 +2883,10 @@
+ 
+ 	void setRelativeRect(const Common::Rect &rect);
+ 
++	Common::WeakPtr<BitmapSlot> pendingCapture;
++	Common::WeakPtr<BitmapSlot> displayedBitmap;
++	Common::SharedPtr<Graphics::ManagedSurface> bitmapOverride;
++
+ 	// The cached absolute origin is from the last time the element was rendered.
+ 	// Do not rely on it mid-frame.
+ 	const Common::Point &getCachedAbsoluteOrigin() const;
+@@ -2924,8 +2936,11 @@
+ 	bool loadCommon(const Common::String &name, uint32 guid, const Data::Rect &rect, uint32 elementFlags, uint16 layer, uint32 streamLocator, uint16 sectionID);
+ 
+ 	MiniscriptInstructionOutcome scriptSetDirect(MiniscriptThread *thread, const DynamicValue &dest);
++	MiniscriptInstructionOutcome scriptSetGlobalPosition(MiniscriptThread *thread, const DynamicValue &value);
+ 	MiniscriptInstructionOutcome scriptSetPosition(MiniscriptThread *thread, const DynamicValue &dest);
++	MiniscriptInstructionOutcome scriptSetGlobalPositionX(MiniscriptThread *thread, const DynamicValue &dest);
+ 	MiniscriptInstructionOutcome scriptSetPositionX(MiniscriptThread *thread, const DynamicValue &dest);
++	MiniscriptInstructionOutcome scriptSetGlobalPositionY(MiniscriptThread *thread, const DynamicValue &dest);
+ 	MiniscriptInstructionOutcome scriptSetPositionY(MiniscriptThread *thread, const DynamicValue &dest);
+ 	MiniscriptInstructionOutcome scriptSetCenterPosition(MiniscriptThread *thread, const DynamicValue &dest);
+ 	MiniscriptInstructionOutcome scriptSetCenterPositionX(MiniscriptThread *thread, const DynamicValue &dest);
+@@ -2936,6 +2951,7 @@
+ 	MiniscriptInstructionOutcome scriptSetHeight(MiniscriptThread *thread, const DynamicValue &dest);
+ 	MiniscriptInstructionOutcome scriptSetLayer(MiniscriptThread *thread, const DynamicValue &dest);
+ 
++	MiniscriptInstructionOutcome scriptWriteRefGlobalPositionAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib);
+ 	MiniscriptInstructionOutcome scriptWriteRefPositionAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib);
+ 	MiniscriptInstructionOutcome scriptWriteRefSizeAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib);
+ 	MiniscriptInstructionOutcome scriptWriteRefCenterPositionAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &writeProxy, const Common::String &attrib);
+@@ -3055,6 +3071,9 @@
+ 	virtual bool isVariable() const;
+ 	virtual bool isBehavior() const;
+ 	virtual bool isCompoundVariable() const;
++	virtual bool setRotationAngle(double degrees) { return false; }
++	virtual bool getRotation(double &degrees, Common::Point &size, Common::Point &pivot) const { return false; }
++	virtual Common::SharedPtr<BitmapSlot> getBitmapSlot() const { return Common::SharedPtr<BitmapSlot>(); }
+ 	virtual bool isKeyboardMessenger() const;
+ 	virtual Common::SharedPtr<ModifierSaveLoad> getSaveLoad(Runtime *runtime);
+ 
+diff --git a/engines/mtropolis/saveload.cpp b/engines/mtropolis/saveload.cpp
+--- a/engines/mtropolis/saveload.cpp
++++ b/engines/mtropolis/saveload.cpp
+@@ -183,6 +183,10 @@
+ 
+ Common::String MTropolisEngine::getUnpromptedSaveFileName(const Common::String &fileName) {
+ 	return _targetName + "." + toCaseInsensitive(fileName);
++}
++
++bool MTropolisEngine::namedSaveExists(const Common::String &fileName) {
++	return _saveFileMan->exists(getUnpromptedSaveFileName(fileName));
+ }
+ 
+ bool MTropolisEngine::namedLoad(ISaveReader *reader, const Common::String &fileName) {
+diff --git a/engines/mtropolis/saveload.h b/engines/mtropolis/saveload.h
+--- a/engines/mtropolis/saveload.h
++++ b/engines/mtropolis/saveload.h
+@@ -58,6 +58,7 @@
+ 
+ struct ILoadUIProvider : public IInterfaceBase {
+ 	virtual bool promptLoad(ISaveReader *reader) = 0;
++	virtual bool namedSaveExists(const Common::String &fileName) = 0;
+ 	virtual bool namedLoad(ISaveReader *reader, const Common::String &fileName) = 0;
+ };
+ 

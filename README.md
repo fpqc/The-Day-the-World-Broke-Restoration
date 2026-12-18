@@ -9,6 +9,10 @@ Unofficial restoration of the English Windows adventure from 1997. The player is
 
 [Download a release](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/latest)
 
+**Windows preview 0.2.0 is in validation.** The Windows engine now shares the [Uncle Albert](https://github.com/fpqc/uncle-albert-mtropolis) work on object references, cloning, animation, editable labels, collisions and Bitmap. Detection remains specific to this restoration. The normal-speed packaged executable passed the shop and busy-room event and pixel tests with the corrected Manny data. A separate accelerated development replay tests the longer route. No speed change is enabled in the release.
+
+Use the [previous release](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/tag/v0.1.0) for the unchanged data archive and the Linux players. The Linux packages still use the previous engine.
+
 Download **one compatible player** and **tdtwb-game-data.zip**. Extract the data archive only once per installation. It includes the Manny correction. Keep the five files inside the game folder together. Do not run the original TDTWB.EXE. The executable is used for game identification. Back up saves before upgrades. Stock ScummVM does not contain these restoration changes.
 
 ## Windows x64
@@ -50,6 +54,10 @@ Use `./worldbroke smooth` for smooth transitions. Saves are in `$XDG_DATA_HOME/w
 The native Linux tarball passed a headless launch on Arch. Both Flatpak modes started from the imported bundle under the Freedesktop runtime. A normal desktop installation has not been verified because the build host lacked a system D-Bus.
 
 A continuous Windows playthrough reached the credits on the previous build. This release adds optional smooth dissolves, fixes reversed black and white in the HMI movie, restores indexed image fades and fixes cursor scripts. Focused Windows regressions cover those changes. A full repeat on this revision, all possible puzzle orders, hardware audio and visual parity remain unverified. When replacing a save, give it a different nonempty name.
+
+## Engine integration
+
+Apply the patches in tools/build.sh order. The final [compatibility patch](patches/albert-engine.patch) reconciles the two projects on the same ScummVM pin. Asset assignment and nested preload use one write proxy. Calculated text keeps its template, copy ink fills the field background, and the slide calculation uses a wide intermediate. The Album repository applies the complementary changes in its own build order. Do not stack both patch directories. The test-only kit patch accounts for hover replay commands and stays outside release builds.
 
 ## Source and attribution
 

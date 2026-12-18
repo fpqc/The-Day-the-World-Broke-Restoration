@@ -4,7 +4,7 @@
  				error("Invalid replay step");
  			const auto &active = _runtime->getActiveMainScene();
  			if (_system->getMillis() - startMs >= ms && active && active->getStaticGUID() == scene) {
--				if (x >= 10000 && x < 10128) {
+-				if (x >= 20000 && x < 20544) {
 +				if (x == 11000 && y == 110) {
 +					// Component test only. Deliver the tuneup8 Scene Ended notification
 +					// to the real Ekit behavior without changing any variables.
@@ -27,7 +27,7 @@
 +					Common::SharedPtr<MessageProperties> props(new MessageProperties(
 +						Event(EventIDs::kAuthorMessage, 110), DynamicValue(), active->getSelfReference()));
 +					_runtime->queueMessage(Common::SharedPtr<MessageDispatch>(new MessageDispatch(props, kit, false, true, false)));
-+				} else if (x >= 10000 && x < 10128) {
- 					int ch = x - 10000;
- 					Common::KeyState key(static_cast<Common::KeyCode>(ch), ch, 0);
- 					debug(1, "REPLAY %x key %d", scene, ch);
++				} else if (x >= 20000 && x < 20544) {
+ 					debug(1, "REPLAY %x hover %d %d", scene, x - 20000, y);
+ 					_runtime->onMouseMove(x - 20000, y);
+ 				} else if (x >= 10000 && x < 10128) {

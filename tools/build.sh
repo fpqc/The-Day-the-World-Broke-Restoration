@@ -17,7 +17,7 @@ fi
 mkdir "$dest"
 cd "$dest"
 tar xf "$root/work/source.tar"
-for patch in worldbroke-dev trace vector movie-range movie-stop replay shared slots hotload autoplay behavior cues layers capture hit motion edit keys indirect drag indexed-key list-edit bool-trace auto-shared visibility mtoon-name hidden live movie-palette objref-copy worldbroke-timer worldbroke-door image-name asset-read duplicate-key calculated-fields text-copy worldbroke-dissolve worldbroke-mask cursor-probe worldbroke-records indexed-copy worldbroke-board sound-start worldbroke-vp movie-asset worldbroke-ambient worldbroke-border fade indexed-fade cursor-element worldbroke-cursor worldbroke-logo indexed-alpha worldbroke-linear; do
+for patch in worldbroke-dev trace vector movie-range movie-stop replay shared slots hotload autoplay behavior cues layers capture hit motion edit keys indirect drag indexed-key list-edit bool-trace auto-shared visibility mtoon-name hidden live movie-palette objref-copy worldbroke-timer worldbroke-door image-name asset-read duplicate-key calculated-fields text-copy worldbroke-dissolve worldbroke-mask cursor-probe worldbroke-records indexed-copy worldbroke-board sound-start worldbroke-vp movie-asset worldbroke-ambient worldbroke-border fade indexed-fade cursor-element worldbroke-cursor worldbroke-logo indexed-alpha worldbroke-linear albert-engine; do
     if [[ $mode == release && ( $patch == trace || $patch == bool-trace ) ]]; then continue; fi
     git apply - < "$root/patches/$patch.patch"
 done
