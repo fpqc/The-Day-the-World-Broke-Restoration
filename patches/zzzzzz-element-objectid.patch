@@ -1,0 +1,16 @@
+diff --git a/engines/mtropolis/runtime.cpp b/engines/mtropolis/runtime.cpp
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -3383,6 +3383,12 @@
+ 
+ 
+ bool Structural::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "objectid" && isElement()) {
++		// Clones share the authored GUID but have distinct identities.
++		result.setInt(getRuntimeGUID());
++		return true;
++	}
++
+ 	if (attrib == "name") {
+ 		result.setString(_name);
+ 		return true;
