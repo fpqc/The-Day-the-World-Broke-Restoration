@@ -1,0 +1,273 @@
+diff --git a/engines/mtropolis/elements.cpp b/engines/mtropolis/elements.cpp
+--- a/engines/mtropolis/elements.cpp
++++ b/engines/mtropolis/elements.cpp
+@@ -25,6 +25,7 @@
+ 
+ #include "common/file.h"
+ #include "common/substream.h"
++#include "graphics/fonts/bdf.h"
+ 
+ #include "graphics/macgui/macfontmanager.h"
+ #include "graphics/fontman.h"
+@@ -1442,7 +1443,7 @@
+ // Windows Album's Rotator draws a white-keyed sprite about the centre of
+ // a larger square canvas. Keep the canvas for script coordinates.
+ static bool renderRotatedCel(VisualElement *element, Graphics::ManagedSurface &dest, const Graphics::ManagedSurface &src,
+-		const Common::Rect &rect, const Palette &palette) {
++		const Common::Rect &rect, const Palette &palette, ColorRGB8 key = ColorRGB8(255, 255, 255)) {
+ 	double angle = 0;
+ 	Common::Point size, pivot;
+ 	if (findRotation(*element, angle, size, pivot)) {
+@@ -1465,7 +1466,7 @@
+ 					continue;
+ 				const uint32 pixel = src.getPixel(rect.left + int(u * rect.width()), rect.top + int(v * rect.height()));
+ 				const byte *rgb = colors + pixel * 3;
+-				if (rgb[0] != 255 || rgb[1] != 255 || rgb[2] != 255)
++				if (!(key == ColorRGB8(rgb[0], rgb[1], rgb[2])))
+ 					dest.setPixel(x, y, pixel);
+ 			}
+ 		}
+@@ -1473,6 +1474,15 @@
+ 		return true;
+ 	}
+ 	return false;
++}
++
++// Voyage also uses Rotator with keyed ink. Keep the whole transparent
++// canvas interactive: the outer ring's script routes clicks by radius.
++static bool isVoyageKeyedInk(Runtime *runtime, VisualElementRenderProperties::InkMode ink) {
++	return (ink == VisualElementRenderProperties::kInkModeBackgroundTransparent ||
++			ink == VisualElementRenderProperties::kInkModeBackgroundMatte) &&
++			runtime->getProject()->getPlatform() == kProjectPlatformWindows &&
++			runtime->getProject()->getName() == "voyage";
+ }
+ 
+ void ImageElement::render(Window *window) {
+@@ -1520,9 +1530,14 @@
+ 			}
+ 		}
+ 
++		if (isVoyageKeyedInk(getRuntime(), inkMode) && optimized->format.bytesPerPixel == 1 && window->getSurface()->format.bytesPerPixel == 1
++				&& renderRotatedCel(this, *window->getSurface(), *optimized, srcRect,
++						getPalette() ? *getPalette() : getRuntime()->getGlobalPalette(), _renderProps.getBackColor()))
++			return;
++
+ 		if (inkMode == VisualElementRenderProperties::kInkModeDefault && optimized->format.bytesPerPixel == 1
+ 				&& window->getSurface()->format.bytesPerPixel == 1 && getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows
+-				&& getRuntime()->getProject()->getName() == "album41"
++				&& (getRuntime()->getProject()->getName() == "album41" || getRuntime()->getProject()->getName() == "voyage")
+ 				&& renderRotatedCel(this, *window->getSurface(), *optimized, srcRect, getRuntime()->getGlobalPalette()))
+ 			return;
+ 
+@@ -1943,8 +1958,13 @@
+ 				// Frame rect is a sub-area of the rendered rect
+ 				srcRect = Common::Rect(frameRect.left, frameRect.top, frameRect.right, frameRect.bottom);
+ 			}
++			if (isVoyageKeyedInk(getRuntime(), inkMode) && palette && _renderSurface->format.bytesPerPixel == 1
++					&& window->getSurface()->format.bytesPerPixel == 1
++					&& renderRotatedCel(this, *window->getSurface(), *_renderSurface, srcRect, *palette, _renderProps.getBackColor()))
++				return;
++
+ 			if (inkMode == VisualElementRenderProperties::kInkModeDefault && palette && window->getSurface()->format.bytesPerPixel == 1
+-					&& getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows && getRuntime()->getProject()->getName() == "album41"
++					&& getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows && (getRuntime()->getProject()->getName() == "album41" || getRuntime()->getProject()->getName() == "voyage")
+ 					&& renderRotatedCel(this, *window->getSurface(), *_renderSurface, srcRect, *palette))
+ 				return;
+ 
+@@ -1982,7 +2002,7 @@
+ 		// Exclude unused canvas outside the rotated sprite. Default ink still
+ 		// accepts the interior of the sprite rectangle, including white pixels.
+ 		if (_renderProps.getInkMode() == VisualElementRenderProperties::kInkModeDefault && _renderSurface->format.bytesPerPixel == 1
+-				&& getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows && getRuntime()->getProject()->getName() == "album41") {
++				&& getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows && (getRuntime()->getProject()->getName() == "album41" || getRuntime()->getProject()->getName() == "voyage")) {
+ 			double angle, u, v;
+ 			Common::Point size, pivot;
+ 			if (findRotation(*this, angle, size, pivot))
+@@ -2649,9 +2669,24 @@
+ 		_renderedText->create(renderWidth, renderHeight, Graphics::PixelFormat::createFormatCLUT8());
+ 		_renderedText->fillRect(Common::Rect(0, 0, renderWidth, renderHeight), 0);
+ 
++		Common::ScopedPtr<Graphics::BdfFont> mono;
+ 		const Graphics::Font *font = nullptr;
+ 		if (_fontFamilyName.size() > 0) {
+ 			font = FontMan.getFontByName(_fontFamilyName.c_str());
++			// Optional OFL strikes supplied separately from the disc. The original
++			// named font, if registered, still has precedence.
++			if (!font && _fontFamilyName.equalsIgnoreCase("Courier New") &&
++					getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows &&
++					(getRuntime()->getProject()->getName() == "album41" || getRuntime()->getProject()->getName() == "voyage")) {
++				const Common::String strike = Common::String::format("ua-mono-%u%s.bdf", static_cast<uint>(_size), _styleFlags.bold ? "b" : "");
++				Common::File stream;
++				if (stream.open(Common::Path(strike))) {
++					mono.reset(Graphics::BdfFont::loadFont(stream));
++					font = mono.get();
++					if (font)
++						debug(3, "Text label %x using %s", getStaticGUID(), strike.c_str());
++				}
++			}
+ 			if (!font)
+ 				font = FontMan.getFontByUsage(getDefaultUsageForNamedFont(_fontFamilyName, _size));
+ 		} else if (_macFontID != 0) {
+@@ -2726,7 +2761,7 @@
+ 				size_t lineCommitted = 0;
+ 				bool prevWasWhitespace = true;
+ 				for (size_t i = 0; i <= lineStr.size(); i++) {
+-					bool isWhitespace = (i == lineStr.size() || lineStr[i] < ' ');
++					bool isWhitespace = (i == lineStr.size() || static_cast<byte>(lineStr[i]) <= ' ');
+ 
+ 					if (isWhitespace) {
+ 						if (!prevWasWhitespace) {
+diff --git a/engines/mtropolis/miniscript.cpp b/engines/mtropolis/miniscript.cpp
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -95,13 +95,35 @@
+ 	// e.g. "bArriveFromCutScene" in "Set bArriveFromCutScene on PE" in Obsidian
+ 	for (Common::Array<LocalRef>::iterator it = _localRefs.begin(), itEnd = _localRefs.end(); it != itEnd; ++it) {
+ 		it->resolution = scope->resolve(it->guid, it->name, false);
+-		// World Broke's Sculpture Garden button alias names "goal" but
+-		// carries the GUID of "x goal". Require both garden variables.
+-		if (it->guid == 0x3ead4 && it->name == "goal" && !it->resolution.expired() &&
+-				it->resolution.lock() == scope->resolve("x goal", true).lock()) {
+-			Common::SharedPtr<RuntimeObject> goal = scope->resolve(0xb70e8).lock();
+-			if (goal && goal == scope->resolve("goal", true).lock())
+-				it->resolution = goal;
++		// Two objects in the same scope may share an ID (e.g. Voyage's
++		// noTemp2 and Delai Demarre2). Break that tie by the script name.
++		if (!it->name.empty() && !it->resolution.expired()) {
++			Common::SharedPtr<RuntimeObject> named = scope->resolve(it->name, false).lock();
++			if (named && named->getStaticGUID() == it->guid)
++				it->resolution = named;
++		}
++		// A few copied scripts have stale reference IDs. Only rebind when
++		// both the displaced and intended local names and IDs agree.
++		auto repairLocal = [&](uint32 staleID, const char *staleName, uint32 intendedID, const char *intendedName) {
++			if (it->guid != staleID || it->name != intendedName || it->resolution.expired() ||
++					it->resolution.lock() != scope->resolve(staleName, true).lock())
++				return;
++			Common::SharedPtr<RuntimeObject> target = scope->resolve(intendedID).lock();
++			if (target && target == scope->resolve(intendedName, true).lock())
++				it->resolution = target;
++		};
++		// World Broke, Sculpture Garden button.
++		repairLocal(0x3ead4, "x goal", 0xb70e8, "goal");
++		// Fabulous Voyage, scroll animation and page inventory restoration.
++		repairLocal(0xed38, "ordre_layer", 0x1118c, "size_originale_anim");
++		repairLocal(0xaf2ef, "boucle_scene", 0xaebfb, "indice_page");
++		// The frog's restart script points to an unnamed Messenger.
++		if (it->guid == 0x1fd86 && it->name == "pos_min_depart") {
++			Common::SharedPtr<RuntimeObject> bound = it->resolution.lock();
++			Common::SharedPtr<RuntimeObject> point = scope->resolve(0x1ad6e).lock();
++			if (bound && bound->isModifier() && static_cast<Modifier *>(bound.get())->getName() == "Messenger" &&
++					point && point == scope->resolve("pos_min_depart", true).lock())
++				it->resolution = point;
+ 		}
+ 	}
+ 
+diff --git a/engines/mtropolis/modifiers.cpp b/engines/mtropolis/modifiers.cpp
+--- a/engines/mtropolis/modifiers.cpp
++++ b/engines/mtropolis/modifiers.cpp
+@@ -68,10 +68,11 @@
+ 
+ 	saveLoad->commitLoad();
+ 
+-	// Album's Windows reset_pos_* scripts transpose these three lists after
++	// The Windows Album and Voyage reset_pos_* scripts transpose these three lists after
+ 	// loading. Present the expected order without changing ScummVM save files.
+ 	Project *project = _runtime->getProject();
+-	if (project && project->getPlatform() == kProjectPlatformWindows && project->getName() == "album41" && modifier->isCompoundVariable()) {
++	if (project && project->getPlatform() == kProjectPlatformWindows && modifier->isCompoundVariable()
++			&& (project->getName() == "album41" || project->getName() == "voyage")) {
+ 		for (const auto &child : modifier->getChildContainer()->getModifiers()) {
+ 			const uint32 guid = child->getStaticGUID();
+ 			if (!child->isVariable() || (guid != 0x19ecbe && guid != 0x19e118 && guid != 0x1a14f5))
+@@ -460,12 +461,14 @@
+ 		return kVThreadReturn;
+ 	} else if (_restoreWhen.respondsTo(msg->getEvent())) {
+ 		CompoundVarLoader loader(runtime, obj);
++		const Common::String &projectName = runtime->getProject()->getName();
++		const bool albertWindows = runtime->getProject()->getPlatform() == kProjectPlatformWindows &&
++				(projectName == "album41" || projectName == "voyage" || projectName == "ile_myst");
+ 
+ 		bool succeeded = false;
+ 		if (isPrompt) {
+ 			succeeded = runtime->getLoadProvider()->promptLoad(&loader);
+-		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "liste_pages"
+-				&& runtime->getProject()->getPlatform() == kProjectPlatformWindows && runtime->getProject()->getName() == "album41") {
++		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "liste_pages" && albertWindows) {
+ 			succeeded = runtime->getProject()->loadAlbumPageLists(*static_cast<Modifier *>(obj));
+ 			if (!succeeded)
+ 				warning("Could not load Album page index 'liste_pages'");
+@@ -474,8 +477,7 @@
+ 			succeeded = runtime->getProject()->loadAlbumLabText(*static_cast<Modifier *>(obj));
+ 			if (!succeeded)
+ 				warning("Could not load Album laboratory text 'textes_labo.dat'");
+-		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "sauve"
+-				&& runtime->getProject()->getPlatform() == kProjectPlatformWindows && runtime->getProject()->getName() == "album41"
++		} else if (_filePath == "<Startup Segment Folder>" && _fileName == "sauve" && albertWindows
+ 				&& obj->getStaticGUID() == 0x19fbbe && !runtime->getLoadProvider()->namedSaveExists(_fileName)) {
+ 			succeeded = runtime->getProject()->loadAlbumFactoryState(*static_cast<Modifier *>(obj));
+ 			if (!succeeded)
+diff --git a/engines/mtropolis/runtime.cpp b/engines/mtropolis/runtime.cpp
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -4667,9 +4667,9 @@
+ 	_realTime = timeMillis - _realTimeBase;
+ 	_playTime = timeMillis - _playTimeBase;
+ 
+-	// Album's zero-interval object enumeration needs to finish its next
++	// Album and Voyage's zero-interval object enumeration needs to finish its next
+ 	// iteration before it receives Parent Changed from the previous clone.
+-	const bool deferParentChanges = _project && _project->getPlatform() == kProjectPlatformWindows && _project->getName() == "album41";
++	const bool deferParentChanges = _project && _project->getPlatform() == kProjectPlatformWindows && (_project->getName() == "album41" || _project->getName() == "voyage");
+ 	size_t readyParentChanges = _pendingParentChanges.size();
+ 	bool timersDrained = false;
+ 
+@@ -8112,6 +8112,9 @@
+ 	}
+ 
+ 	Common::ScopedPtr<Common::SeekableReadStream> file(_rootArchive->createReadStreamForMember(_projectRootDir.appendComponent("liste_pages")));
++	// The ISO 9660 directory splits Voyage's long name at the 8.3 boundary.
++	if (!file && getName() == "voyage")
++		file.reset(_rootArchive->createReadStreamForMember(_projectRootDir.appendComponent("LISTE_PA.GES")));
+ 	if (!file)
+ 		return false;
+ 
+@@ -10933,10 +10936,10 @@
+ }
+ 
+ bool VariableModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
+-	// Album's placer_photo0 reads .object on a string containing an absolute project path.
++	// Album and Voyage's placer_photo0 reads .object on a string containing an absolute project path.
+ 	if (attrib == "object" && getStaticGUID() == 0x1a2677 && getName() == "v_self"
+ 			&& thread->getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows
+-			&& thread->getRuntime()->getProject()->getName() == "album41") {
++			&& (thread->getRuntime()->getProject()->getName() == "album41" || thread->getRuntime()->getProject()->getName() == "voyage")) {
+ 		varGetValue(result);
+ 		return result.getType() == DynamicValueTypes::kString;
+ 	}
+diff --git a/engines/mtropolis/plugin/thereware.cpp b/engines/mtropolis/plugin/thereware.cpp
+--- a/engines/mtropolis/plugin/thereware.cpp
++++ b/engines/mtropolis/plugin/thereware.cpp
+@@ -65,6 +65,10 @@
+ 		result.setFloat(_angle);
+ 		return true;
+ 	}
++	if (attrib == "axisoffset") {
++		result.setPoint(_pivot);
++		return true;
++	}
+ 	if (attrib == "size") {
+ 		if (!_hasSize) {
+ 			Structural *owner = findStructuralOwner();
+@@ -84,6 +88,11 @@
+ 	if (attrib == "angle") {
+ 		thread->getRuntime()->setSceneGraphDirty();
+ 		DynamicValueWriteFloatHelper<double>::create(&_angle, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	if (attrib == "axisoffset") {
++		thread->getRuntime()->setSceneGraphDirty();
++		DynamicValueWritePointHelper::create(&_pivot, result);
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 	if (attrib == "size") {

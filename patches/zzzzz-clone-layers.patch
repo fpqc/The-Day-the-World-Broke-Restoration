@@ -1,0 +1,82 @@
+diff --git a/engines/mtropolis/runtime.cpp b/engines/mtropolis/runtime.cpp
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -5475,12 +5475,9 @@
+ 		Structural *newParentStructural = static_cast<Structural *>(newParent);
+ 
+ 		oldParent->removeChild(structural.get());
+-		// The scale's final Messenger queues the total after the weights.
+-		// Reparented items must receive the cascade before that Messenger.
+-		// Limit the inferred insertion order until verified in the editor.
+-		const bool scale = _project && _project->getPlatform() == kProjectPlatformWindows
+-			&& _project->getName() == "album41" && newParentStructural->getStaticGUID() == 0x1a0720;
+-		newParentStructural->addChild(structural, nullptr, scale);
++		// A parent assignment inserts at the head. A clone instead follows
++		// its template, and deserialization preserves the authored order.
++		newParentStructural->addChild(structural, nullptr, true);
+ 
+ 		{
+ 			Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(Event(EventIDs::kParentChanged, 0), DynamicValue(), structural->getSelfReference()));
+@@ -5488,6 +5485,49 @@
+ 			sendMessageOnVThread(dispatch);
+ 		}
+ 	}
++}
++
++// Reference Guide 10.96 and 13.236-237. A clone follows its source in
++// both message order and drawing order. Unlike an explicit layer write,
++// insertion makes room for the clone instead of swapping two layers.
++static void collectSceneLayers(Structural *parent, Common::Array<VisualElement *> &layers) {
++	for (const auto &child : parent->getChildren()) {
++		if (child->isElement() && static_cast<Element *>(child.get())->isVisual())
++			layers.push_back(static_cast<VisualElement *>(child.get()));
++		collectSceneLayers(child.get(), layers);
++	}
++}
++
++static void insertCloneLayers(VisualElement *scene, Structural *copy) {
++	Common::Array<VisualElement *> group;
++	if (copy->isElement() && static_cast<Element *>(copy)->isVisual())
++		group.push_back(static_cast<VisualElement *>(copy));
++	collectSceneLayers(copy, group);
++	if (group.empty())
++		return;
++
++	// The detached copy still has the source's layers. Allocate one block
++	// above their maximum, preserving the group's relative drawing order.
++	Common::sort(group.begin(), group.end(), [](VisualElement *a, VisualElement *b) {
++		return a->getLayer() < b->getLayer();
++	});
++	uint32 first = group.back()->getLayer() + 1u;
++	Common::Array<VisualElement *> layers;
++	collectSceneLayers(scene, layers);
++	uint32 highest = first - 1;
++	for (VisualElement *element : layers)
++		highest = MAX<uint32>(highest, element->getLayer());
++	if (group.size() > 0xffffu - highest) {
++		warning("No free layer for cloned element");
++		return;
++	}
++
++	for (VisualElement *element : layers) {
++		if (element->getLayer() >= first)
++			element->setLayer(static_cast<uint16>(element->getLayer() + group.size()));
++	}
++	for (VisualElement *element : group)
++		element->setLayer(static_cast<uint16>(first++));
+ }
+ 
+ void Runtime::executeCloneObject(RuntimeObject *object) {
+@@ -5537,6 +5577,12 @@
+ 
+ 		ObjectRefRemapper remapper(objectRemaps);
+ 		remapper.visitChildStructuralRef(structuralRef);
++
++		// Walk the original tree before inserting the detached copy.
++		if (VisualElement *scene = structuralRef->findScene()) {
++			insertCloneLayers(scene, structuralRef.get());
++			setSceneGraphDirty();
++		}
+ 
+ 		// The clone's Previous Element and the original's Next Element must
+ 		// refer to one another even when the template has later siblings.

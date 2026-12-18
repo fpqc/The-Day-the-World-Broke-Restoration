@@ -15,7 +15,7 @@ FILES = {
 
     "TDTWB.EXE": "c5d694b8f1f187db256235623d522fecdf37ba669de519c3585f96f4afea7f91",
     "TDTWB1.MPL": "f68ac3bd4662f5ef98f014224e95523d06a1077a578be38b4a6d9812b106b2bd",
-    "TDTWB2.MPX": json.loads((ROOT / "patches/mn15.json").read_bytes())["sha256"][1],
+    "TDTWB2.MPX": json.loads((ROOT / "patches/mn15.json").read_bytes())["sha256"][0],
 }
 INTRO = """# The Day the World Broke | Windows x64 preview with game data
 
@@ -24,8 +24,8 @@ double-click Play.cmd. No installation step is required. Keep the game
 folder together with the player. TDTWB.EXE is included for detection.
 Launch Play.cmd to use the restored ScummVM runtime.
 
-This preview includes the English Windows data with the Manny MN15
-correction. One continuous route reached the credits on the preceding build. The game data is separate
+This preview uses the original English Windows data. The player handles
+the Manny MN15 exit in memory. One continuous route reached the credits on the preceding build. The game data is separate
 from the ScummVM license. The launcher creates an empty saves folder on
 first use. Back up that folder before upgrading.
 
@@ -93,7 +93,7 @@ def build(dest):
         bundle.writestr(PREFIX + "SHA256SUMS", manifest(player | game))
         pack.writestr("GAME-SHA256SUMS", manifest(game))
         pack.writestr("GAME-README.txt", "Extract beside Play.cmd in a fresh Windows player folder.\r\n"
-                      "The game folder includes the MN15 repair. Never overwrite original data.\r\n")
+                      "The player handles MN15 in memory. Never overwrite original data.\r\n")
     for path, prefix, contents in [(full, PREFIX, player | game), (assets, "", game)]:
         with ZipFile(path) as z:
             for name, expected in contents.items():

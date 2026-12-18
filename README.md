@@ -57,7 +57,9 @@ A continuous Windows playthrough reached the credits on the previous build. This
 
 ## Engine integration
 
-Apply the patches in tools/build.sh order. The final [compatibility patch](patches/albert-engine.patch) reconciles the two projects on the same ScummVM pin. Asset assignment and nested preload use one write proxy. Calculated text keeps its template, copy ink fills the field background, and the slide calculation uses a wide intermediate. The Album repository applies the complementary changes in its own build order. Do not stack both patch directories. The test-only kit patch accounts for hover replay commands and stays outside release builds.
+The source branch now includes the Voyage synchronization, per-game HackSuites, element insertion and clone drawing order, and Rotator dimension access. See the [shared engine review and regression notes](https://github.com/fpqc/uncle-albert-mtropolis/blob/main/notes/quirks.md). These changes postdate the packaged release. Build from source for original game data. The Windows installer copies the files unchanged, and the World Broke suite handles the MN15 exit in memory. Previously packaged builds used an experimental modified copy.
+
+Apply the patches in tools/build.sh order. The [compatibility patch](patches/albert-engine.patch) reconciles the two projects on the same ScummVM pin. Asset assignment and nested preload use one write proxy. Calculated text keeps its template, copy ink fills the field background, and the slide calculation uses a wide intermediate. The Album repository applies the complementary changes in its own build order. Do not stack both patch directories. The test-only kit patch accounts for hover replay commands and stays outside release builds.
 
 ## Source and attribution
 

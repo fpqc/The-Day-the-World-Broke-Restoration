@@ -1,0 +1,91 @@
+diff --git a/engines/mtropolis/plugin/thereware.cpp b/engines/mtropolis/plugin/thereware.cpp
+--- a/engines/mtropolis/plugin/thereware.cpp
++++ b/engines/mtropolis/plugin/thereware.cpp
+@@ -69,7 +69,7 @@
+ 		result.setPoint(_pivot);
+ 		return true;
+ 	}
+-	if (attrib == "size") {
++	if (attrib == "size" || attrib == "width" || attrib == "height") {
+ 		if (!_hasSize) {
+ 			Structural *owner = findStructuralOwner();
+ 			if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
+@@ -78,11 +78,59 @@
+ 			_size = Common::Point(rect.width(), rect.height());
+ 			_hasSize = true;
+ 		}
+-		result.setPoint(_size);
++		if (attrib == "width")
++			result.setInt(_size.x);
++		else if (attrib == "height")
++			result.setInt(_size.y);
++		else
++			result.setPoint(_size);
+ 		return true;
+ 	}
+ 	return Modifier::readAttribute(thread, result, attrib);
+ }
++
++// ROTATORK.R95 exposes the same signed pair as size and width/height.
++// A write below two pixels is ignored, including either half of a pair.
++struct RotatorSizeWriter : DynamicValueWritePointHelper {
++	enum Dimension { kSize, kWidth, kHeight };
++
++	static MiniscriptInstructionOutcome write(MiniscriptThread *thread, const DynamicValue &value, void *object, uintptr dim) {
++		const DynamicValue &v = value.dereference();
++		Common::Point &size = *static_cast<Common::Point *>(object);
++		Common::Point updated = size;
++		if (dim == kSize) {
++			if (v.getType() != DynamicValueTypes::kPoint)
++				return kMiniscriptInstructionOutcomeFailed;
++			updated = v.getPoint();
++			if (updated.x < 2 || updated.y < 2)
++				return kMiniscriptInstructionOutcomeContinue;
++		} else {
++			int32 pixels;
++			if (!v.roundToInt(pixels))
++				return kMiniscriptInstructionOutcomeFailed;
++			if (pixels < 2 || pixels > 32767)
++				return kMiniscriptInstructionOutcomeContinue;
++			if (dim == kWidth)
++				updated.x = pixels;
++			else
++				updated.y = pixels;
++		}
++		if (updated != size) {
++			size = updated;
++			thread->getRuntime()->setSceneGraphDirty();
++		}
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++
++	static MiniscriptInstructionOutcome refAttrib(MiniscriptThread *, DynamicValueWriteProxy &proxy, void *object, uintptr dim, const Common::String &attrib) {
++		if (dim != kSize || (attrib != "x" && attrib != "y"))
++			return kMiniscriptInstructionOutcomeFailed;
++		proxy.pod.objectRef = object;
++		proxy.pod.ifc = DynamicValueWriteInterfaceGlue<RotatorSizeWriter>::getInstance();
++		proxy.pod.ptrOrOffset = attrib == "x" ? kWidth : kHeight;
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++};
+ 
+ MiniscriptInstructionOutcome RotatorModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
+ 	if (attrib == "angle") {
+@@ -95,12 +143,14 @@
+ 		DynamicValueWritePointHelper::create(&_pivot, result);
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+-	if (attrib == "size") {
++	if (attrib == "size" || attrib == "width" || attrib == "height") {
+ 		DynamicValue initialSize;
+ 		if (!readAttribute(thread, initialSize, attrib))
+ 			return kMiniscriptInstructionOutcomeFailed;
+-		thread->getRuntime()->setSceneGraphDirty();
+-		DynamicValueWritePointHelper::create(&_size, result);
++		result.pod.objectRef = &_size;
++		result.pod.ptrOrOffset = attrib == "width" ? RotatorSizeWriter::kWidth :
++				attrib == "height" ? RotatorSizeWriter::kHeight : RotatorSizeWriter::kSize;
++		result.pod.ifc = DynamicValueWriteInterfaceGlue<RotatorSizeWriter>::getInstance();
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
+ 	return Modifier::writeRefAttribute(thread, result, attrib);
