@@ -1,0 +1,13 @@
+--- a/engines/mtropolis/runtime.cpp
++++ b/engines/mtropolis/runtime.cpp
+@@ -3842,5 +3842,10 @@
+ 		Common::SharedPtr<Modifier> &modifierRef = *it;
+ 
++		// Messengers can target the alias on this element by its own GUID.
++		// Instantiation replaces it with a clone bearing the template GUID.
++		const uint32 aliasGUID = modifierRef->isAlias() ? modifierRef->getStaticGUID() : 0;
+ 		runtime->instantiateIfAlias(modifierRef, getSelfReference());
++		if (aliasGUID && aliasGUID != modifierRef->getStaticGUID())
++			modifierScope->addObject(aliasGUID, Common::String(), modifierRef);
+ 		modifierScope->addObject(modifierRef->getStaticGUID(), modifierRef->getName(), modifierRef);
+ 	}
