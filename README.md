@@ -9,13 +9,9 @@ Unofficial restoration of the English Windows adventure from 1997. The player is
 
 [Download a release](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/latest)
 
-**Source validation on original data.** At [1c08c8c](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/commit/1c08c8c), the [synchronized 3x test](https://github.com/fpqc/uncle-albert-mtropolis/blob/main/notes/quirks.md#synchronized-3x-replay-on-original-media) passed all 1,024 recorded actions from New Game through normal shutdown in 29 minutes 18 seconds without retries. The route skips MN15. A separate normal-speed kit test passed that branch on the same original file hashes. The speed changes were private test instrumentation. The results below describe the older packaged build.
+**Windows x64 preview 0.3.0** uses [shared mTropolis build 955](https://github.com/fpqc/uncle-albert-mtropolis/tree/6def039280d55a45e9e6b9c2c03cdf0061f4b178). The Windows installer copies original game files unchanged. Manny's MN15 exit is handled in memory. If you already have a working game folder from the earlier preview, keep it. Back up your saves before upgrading.
 
-**Windows preview 0.2.0 is in validation.** The Windows engine now shares the [Uncle Albert](https://github.com/fpqc/uncle-albert-mtropolis) work on object references, cloning, animation, editable labels, collisions and Bitmap. Detection remains specific to this restoration. The normal-speed packaged executable passed the shop and busy-room event and pixel tests with the corrected Manny data. A separate [accelerated development replay](https://github.com/fpqc/uncle-albert-mtropolis/blob/main/notes/dev-diary.md#the-merged-replay-reaches-the-ending) reached the ending and normal shutdown in 30 minutes 29 seconds. It passed tools/check_full.py with 1,024 recorded actions and one extra elevator click. That assisted build predates the save-field background correction. Full-route verification of the exact packaged executable remains open. No speed change is enabled in the release.
-
-Use the [previous release](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/tag/v0.1.0) for the unchanged data archive and the Linux players. The Linux packages still use the previous engine.
-
-Download **one compatible player** and **tdtwb-game-data.zip**. Extract the data archive only once per installation. It includes the Manny correction. Keep the five files inside the game folder together. Do not run the original TDTWB.EXE. The executable is used for game identification. Back up saves before upgrades. Stock ScummVM does not contain these restoration changes.
+Download **tdtwb-win64.zip** and extract it to a fresh writable folder. To use your own English Windows media, follow the [installation instructions](WINDOWS.md). For the existing data archive and the earlier Linux builds see [v0.1.0](https://github.com/fpqc/The-Day-the-World-Broke-Restoration/releases/tag/v0.1.0). The Windows update contains the player, corresponding source kit and checksums. Game data remains separate.
 
 ## Windows x64
 
@@ -55,13 +51,15 @@ Use `./worldbroke smooth` for smooth transitions. Saves are in `$XDG_DATA_HOME/w
 
 The native Linux tarball passed a headless launch on Arch. Both Flatpak modes started from the imported bundle under the Freedesktop runtime. A normal desktop installation has not been verified because the build host lacked a system D-Bus.
 
-A continuous Windows playthrough reached the credits on the previous build. This release adds optional smooth dissolves, fixes reversed black and white in the HMI movie, restores indexed image fades and fixes cursor scripts. Focused Windows regressions cover those changes. A full repeat on this revision, all possible puzzle orders, hardware audio and visual parity remain unverified. When replacing a save, give it a different nonempty name.
+The stripped 0.3.0 Windows executable passed normal-speed checks on original media for slot save and restore, shop dialogue, Manny's MN15 exit, kit contents, menu contrast, six cursor cases, mask scripts, logo playback and both photo renderers. These are automated runs with isolated saves and dummy SDL drivers.
+
+The [earlier full replay](https://github.com/fpqc/uncle-albert-mtropolis/blob/6def039280d55a45e9e6b9c2c03cdf0061f4b178/notes/quirks.md#synchronized-3x-replay-on-original-media) reached the credits using 1,024 recorded actions on original media. That accelerated test used an earlier engine. The 0.3.0 preview runs at normal speed. A full playthrough of this exact binary, all puzzle orders and hardware audio remain unverified. When replacing a save, give it a different nonempty name.
 
 ## Engine integration
 
-The source branch now includes the Voyage synchronization, per-game HackSuites, element insertion and clone drawing order, and Rotator dimension access. See the [shared engine review and regression notes](https://github.com/fpqc/uncle-albert-mtropolis/blob/main/notes/quirks.md). These changes postdate the packaged release. Build from source for original game data. The Windows installer copies the files unchanged, and the World Broke suite handles the MN15 exit in memory. Previously packaged builds used an experimental modified copy.
+The [ordered engine patches](patches/series) are shared with the [eight-game compatibility project](https://github.com/fpqc/uncle-albert-mtropolis/blob/6def039280d55a45e9e6b9c2c03cdf0061f4b178/notes/implementation-api.md). Changes include message ordering, clone and variable lifetimes, single-frame animation, drawing and sound shutdown. In the [IronWorks comparison](https://github.com/fpqc/uncle-albert-mtropolis/blob/6def039280d55a45e9e6b9c2c03cdf0061f4b178/notes/scene-sound.md), the engine stopped issuing four redundant sound notifications during scene changes.
 
-Apply the patches in tools/build.sh order. The [compatibility patch](patches/albert-engine.patch) reconciles the two projects on the same ScummVM pin. Asset assignment and nested preload use one write proxy. Calculated text keeps its template, copy ink fills the field background, and the slide calculation uses a wide intermediate. The Album repository applies the complementary changes in its own build order. Do not stack both patch directories. The test-only kit patch accounts for hover replay commands and stays outside release builds.
+Use [tools/build.sh](tools/build.sh) once against the pinned source. It applies only the World Broke detector override, then the ten engine patches, then separate replay and capture controls. The [game quirks](patches/engine/07-game-quirks.patch) include the original-data Manny handling. Test-only state injection stays out of the release. Do not stack older restoration patches on this series.
 
 ## Source and attribution
 

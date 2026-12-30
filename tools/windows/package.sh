@@ -43,6 +43,9 @@ cp tools/windows/{Install.ps1,Play.cmd,Play-Smooth.cmd} patches/mn15.json WINDOW
 # SDL2-compat loads SDL3 dynamically. Include the latter even if import inspection misses it.
 cp /ucrt64/bin/{SDL2,SDL3,libiconv-2,libpng16-16,zlib1,libz-1,libwinpthread-1}.dll "$player/"
 cp -r /ucrt64/share/licenses/{sdl2-compat,SDL3,libiconv,libpng,zlib,libgcc,libstdc++,libwinpthread} "$player/licenses-runtime/"
+for dir in "$player"/licenses-runtime/*; do
+    [[ -n $(find "$dir" -type f -print -quit) ]] || { echo "Missing runtime license in $dir" >&2; exit 1; }
+done
 for file in "$player"/*.exe "$player"/*.dll; do
     objdump -p "$file" | sed -n 's/^.*DLL Name: //p' > "$tmp/imports"
     while read -r dep; do
@@ -61,7 +64,8 @@ cp tools/windows/*.{py,sh,ps1,cmd} "$src/tools/windows/"
 cp reference/{logo,linear,fade,fit-save,fit-load,hall,hall-bare,records,records-retry,ohm,ohm-exit,garden,glassworks,brain,brain-alt,return-board,garden-talk,ohm-free,diode,diode-wait,videophone,videophone-alt,ending,border-back,oil,carb,four,board,postcard,elevator,natural-busy,cursors,photo,wear,wear-small,shop,slot-save,slot-restore}.ini "$src/reference/"
 cp reference/full.json "$src/reference/"
 cp reference/{valves,last-valve,waterfall}.actions "$src/reference/"
-cp patches/{*.patch,mn15.json} "$src/patches/"
+cp patches/{worldbroke-dev,replay,capture,keys,live,cursor-probe,trace,bool-trace,kit-test,iron-test,shop-test}.patch patches/{series,mn15.json} "$src/patches/"
+cp -r patches/engine "$src/patches/"
 pacman -Q | grep '^mingw-w64-ucrt-x86_64-' > "$src/toolchain.txt"
 (
     cd "$player"

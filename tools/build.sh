@@ -17,10 +17,26 @@ fi
 mkdir "$dest"
 cd "$dest"
 tar xf "$root/work/source.tar"
-for patch in worldbroke-dev trace vector movie-range movie-stop replay shared slots hotload autoplay behavior cues layers capture hit motion edit keys indirect drag indexed-key list-edit auto-shared visibility mtoon-name hidden live movie-palette objref-copy worldbroke-timer worldbroke-door image-name asset-read duplicate-key calculated-fields text-copy worldbroke-dissolve worldbroke-mask cursor-probe worldbroke-records indexed-copy worldbroke-board sound-start worldbroke-vp movie-asset worldbroke-ambient worldbroke-border fade indexed-fade cursor-element worldbroke-cursor worldbroke-logo indexed-alpha worldbroke-linear albert-engine notebook-sync zzzz-game-quirks zzzzz-clone-layers zzzzz-rotator-dimensions zzzzzz-element-objectid zzzzzzz-path-loop zzzzzzzz-alias-destination bool-trace; do
-    if [[ $mode == release && ( $patch == trace || $patch == bool-trace ) ]]; then continue; fi
-    git apply - < "$root/patches/$patch.patch"
+# Keep the detector and optional World Broke playback controls separate.
+export GIT_CEILING_DIRECTORIES="$(dirname "$PWD")"
+if [[ ${MSYSTEM:-} == UCRT64 ]]; then
+    export GIT_CEILING_DIRECTORIES="$(cygpath -w "$GIT_CEILING_DIRECTORIES")"
+fi
+apply_patch_file() {
+    git apply --whitespace=error - < "$root/patches/$1.patch"
+}
+apply_patch_file worldbroke-dev
+while IFS= read -r entry; do
+    [[ $entry =~ ^engine/[0-9][0-9]-[a-z-]+\.patch$ ]] || exit 1
+    apply_patch_file "${entry%.patch}"
+done < "$root/patches/series"
+for patch in replay capture keys live cursor-probe; do
+    apply_patch_file "$patch"
 done
+if [[ $mode == debug ]]; then
+    apply_patch_file trace
+    apply_patch_file bool-trace
+fi
 if [[ ${KIT_TEST:-0} == 1 ]]; then
     git apply "$root/patches/kit-test.patch"
     git apply "$root/patches/iron-test.patch"

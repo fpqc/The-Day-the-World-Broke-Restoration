@@ -1,0 +1,1022 @@
+--- a/engines/mtropolis/plugin/hoologic.cpp
++++ b/engines/mtropolis/plugin/hoologic.cpp
+@@ -21,12 +21,100 @@
+ 
+ #include "mtropolis/plugin/hoologic.h"
+ #include "mtropolis/plugins.h"
+-
++#include "mtropolis/miniscript.h"
++#include "mtropolis/render.h"
++
++#include "graphics/managed_surface.h"
++#include "graphics/palette.h"
++#include "common/config-manager.h"
++#include "common/savefile.h"
++#include "common/system.h"
++#include "common/util.h"
++#include "image/bmp.h"
++#include "common/translation.h"
++#include "gui/message.h"
+ namespace MTropolis {
+ 
++void BitmapSlot::saveBMP(Runtime *runtime, const Common::String &name) const {
++	if (!pixels || pixels->empty())
++		return;
++	Common::ScopedPtr<Common::OutSaveFile> out(g_system->getSavefileManager()->openForSaving(name, false));
++	if (out && Image::writeBMP(*out, pixels->rawSurface(), runtime->getGlobalPalette().getPalette()))
++		out->finalize();
++	else {
++		warning("Failed to write mTropolis bitmap");
++		return;
++	}
++	if (out->err())
++		warning("Failed to save mTropolis bitmap");
++}
++
+ namespace Hoologic {
+ 
+-BitmapVariableModifier::BitmapVariableModifier() {
++class BitmapStorage : public VariableStorage {
++public:
++	Common::SharedPtr<BitmapSlot> slot{new BitmapSlot()};
++
++	Common::SharedPtr<ModifierSaveLoad> getSaveLoad(Runtime *runtime) override {
++		return Common::SharedPtr<ModifierSaveLoad>();
++	}
++
++	Common::SharedPtr<VariableStorage> clone() const override {
++		Common::SharedPtr<BitmapStorage> copy(new BitmapStorage());
++		copy->slot->pixels = slot->pixels;
++		return copy;
++	}
++};
++
++BitmapVariableModifier::BitmapVariableModifier() : VariableModifier(Common::SharedPtr<VariableStorage>(new BitmapStorage())) {
++}
++
++Common::SharedPtr<BitmapSlot> BitmapVariableModifier::getBitmapSlot() const {
++	return static_cast<BitmapStorage *>(_storage.get())->slot;
++}
++
++bool BitmapVariableModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "object") {
++		varGetValue(result);
++		return true;
++	}
++	if (attrib == "width" || attrib == "height") {
++		const auto &pixels = getBitmapSlot()->pixels;
++		result.setInt(pixels ? (attrib == "width" ? pixels->w : pixels->h) : 0);
++		return true;
++	}
++	return VariableModifier::readAttribute(thread, result, attrib);
++}
++
++bool BitmapVariableModifier::varSetValue(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() == DynamicValueTypes::kNull) {
++		getBitmapSlot()->pixels.reset();
++		return true;
++	}
++	if (value.getType() != DynamicValueTypes::kObject)
++		return false;
++	auto obj = value.getObject().object.lock();
++	if (!obj || !obj->isModifier())
++		return false;
++	auto source = static_cast<Modifier *>(obj.get())->getBitmapSlot();
++	if (!source)
++		return false;
++	getBitmapSlot()->pixels = source->pixels;
++	return true;
++}
++
++void BitmapVariableModifier::varGetValue(DynamicValue &dest) const {
++	if (getBitmapSlot()->pixels)
++		dest.setObject(getSelfReference());
++	else
++		dest.clear();
++}
++
++static VisualElement *getVisualOwner(Modifier *modifier) {
++	Structural *owner = modifier->findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return nullptr;
++	return static_cast<VisualElement *>(owner);
+ }
+ 
+ BitmapVariableModifier::~BitmapVariableModifier() {
+@@ -68,18 +156,50 @@
+ }
+ 
+ bool CaptureBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::CaptureBitmapModifier &data) {
+-	return true;
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &ref = data.unknown2VarRef;
++	if (ref.type != Data::PlugInTypeTaggedValue::kVariableReference)
++		return false;
++	_bitmap = VarReference(ref.value.asVarRefGUID, "");
++	return true;
++}
++
++void CaptureBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void CaptureBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
+ }
+ 
+ bool CaptureBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState CaptureBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto *owner = getVisualOwner(this);
++	auto variable = _bitmap.resolution.lock();
++	auto slot = variable ? variable->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (owner && slot) {
++		// A copy made in the same event chain must see the next redraw.
++		// Allocate the shared result now and fill that surface in the compositor.
++		slot->pixels.reset(new Graphics::ManagedSurface());
++		if (auto old = owner->pendingCapture.lock())
++			old->captureSaves.clear();
++		slot->captureSaves.clear();
++		owner->pendingCapture = slot;
++		runtime->setSceneGraphDirty();
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void CaptureBitmapModifier::disable(Runtime *runtime) {
++	if (auto *owner = getVisualOwner(this)) {
++		if (auto cancelled = owner->pendingCapture.lock())
++			cancelled->captureSaves.clear();
++		owner->pendingCapture.reset();
++	}
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -102,15 +222,120 @@
+ ImportBitmapModifier::~ImportBitmapModifier() {
+ }
+ 
++static Common::String bitmapFileName(const VarReference &path, Common::Path *projectPath = nullptr) {
++	auto var = path.resolution.lock();
++	if (!var || !var->isVariable())
++		return Common::String();
++	DynamicValue value;
++	static_cast<VariableModifier *>(var.get())->varGetValue(value);
++	if (value.getType() != DynamicValueTypes::kString)
++		return Common::String();
++	Common::String name = value.getString();
++	name.toLowercase();
++	// Only accept simple player-relative names in the project archive.
++	// Writes always go to the target save namespace.
++	if (!name.hasPrefix("<player>/") || name.size() <= 9 || name.size() > 120)
++		return Common::String();
++	name = name.substr(9);
++	if (name[0] == '/' || name.lastChar() == '/' || name.contains("//"))
++		return Common::String();
++	const Common::String relativeName = name;
++	for (uint i = 0; i < name.size(); ++i) {
++		if (name[i] == '/')
++			name.setChar('-', i);
++		else if (!Common::isAlnum(name[i]) && name[i] != '_')
++			return Common::String();
++	}
++	if (projectPath)
++		*projectPath = Common::Path(relativeName);
++	return ConfMan.getActiveDomainName() + ".bitmap-" + name + ".bmp";
++}
++
++static bool importBitmap(Runtime *runtime, const Common::String &name, const Common::Path &projectPath, BitmapSlot &slot) {
++	Common::SaveFileManager *manager = g_system->getSavefileManager();
++	// A local replacement (including an empty file) shadows the shipped picture.
++	Common::ScopedPtr<Common::SeekableReadStream> in(manager->openForLoading(name));
++	if (!in && !manager->exists(name))
++		in.reset(runtime->getProject()->openProjectFile(projectPath));
++	if (!in)
++		return false;
++	// Accept only bounded, uncompressed Windows bitmaps.
++	if (in->readUint16BE() != 0x424d || !in->seek(14) || in->readUint32LE() != 40)
++		return false;
++	uint32 w = in->readUint32LE(), h = in->readUint32LE();
++	if (!w || !h || w > 4096 || h > 4096 || in->readUint16LE() != 1)
++		return false;
++	uint16 depth = in->readUint16LE();
++	if ((depth != 8 && depth != 24) || in->readUint32LE() != 0 || !in->seek(0))
++		return false;
++	Image::BitmapDecoder decoder;
++	if (!decoder.loadStream(*in) || !decoder.getSurface())
++		return false;
++	const Graphics::Surface &source = *decoder.getSurface();
++	Common::SharedPtr<Graphics::ManagedSurface> pixels(new Graphics::ManagedSurface(w, h, runtime->getRenderPixelFormat()));
++	if (source.format.bytesPerPixel > 1 && pixels->format.bytesPerPixel == 1) {
++		// Read exactly one packed pixel at a time, including the last BGR24
++		// pixel of each row. Map its RGB value into the project palette.
++		Graphics::PaletteLookup lookup(runtime->getGlobalPalette().getPalette(), Palette::kNumColors);
++		for (int y = 0; y < source.h; ++y) {
++			byte *row = static_cast<byte *>(pixels->getBasePtr(0, y));
++			for (int x = 0; x < source.w; ++x) {
++				byte r, g, b;
++				source.format.colorToRGB(source.getPixel(x, y), r, g, b);
++				row[x] = lookup.findBestColor(r, g, b);
++			}
++		}
++	} else {
++		pixels->blitFrom(source, &decoder.getPalette());
++	}
++	slot.pixels = pixels;
++	runtime->setSceneGraphDirty();
++	return true;
++}
++
++void ImportBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++	_path.linkInternalReferences(scope);
++}
++
++void ImportBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
++	_path.visitInternalReferences(visitor);
++}
++
+ bool ImportBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::ImportBitmapModifier &data) {
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &path = data.unknown4VarRef;
++	const auto &bitmap = data.unknown5VarRef;
++	if (path.type == Data::PlugInTypeTaggedValue::kVariableReference && bitmap.type == Data::PlugInTypeTaggedValue::kVariableReference) {
++		_path = VarReference(path.value.asVarRefGUID, "");
++		_bitmap = VarReference(bitmap.value.asVarRefGUID, "");
++	}
+ 	return true;
+ }
+ 
+ bool ImportBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState ImportBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto var = _bitmap.resolution.lock();
++	auto slot = var ? var->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	Common::Path projectPath;
++	Common::String name = bitmapFileName(_path, &projectPath);
++	if (!slot || name.empty())
++		return kVThreadReturn;
++	// Named import reports failure through the path variable. The project
++	// can then hide the old image without destroying the bitmap.
++	if (!importBitmap(runtime, name, projectPath, *slot)) {
++		auto path = _path.resolution.lock();
++		if (path && path->isVariable()) {
++			DynamicValue empty;
++			empty.setString(Common::String());
++			static_cast<VariableModifier *>(path.get())->varSetValue(nullptr, empty);
++		}
++	}
+ 	return kVThreadReturn;
+ }
+ 
+@@ -138,18 +363,68 @@
+ }
+ 
+ bool DisplayBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::DisplayBitmapModifier &data) {
+-	return true;
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	if (data.removeWhen.type != Data::PlugInTypeTaggedValue::kEvent || !_removeWhen.load(data.removeWhen.value.asEvent))
++		return false;
++	const auto &ref = data.unknown3VarRef;
++	if (ref.type != Data::PlugInTypeTaggedValue::kVariableReference)
++		return false;
++	_bitmap = VarReference(ref.value.asVarRefGUID, "");
++	return true;
++}
++
++void DisplayBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void DisplayBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
+ }
+ 
+ bool DisplayBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt) || _removeWhen.respondsTo(evt);
+ }
+ 
+ VThreadState DisplayBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto *owner = getVisualOwner(this);
++	if (_removeWhen.respondsTo(msg->getEvent())) {
++		disable(runtime);
++		return kVThreadReturn;
++	}
++	auto variable = _bitmap.resolution.lock();
++	auto slot = variable ? variable->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (owner && slot) {
++		const Common::Rect &rect = owner->getRelativeRect();
++		if (!_applied)
++			_originalSize = Common::Point(rect.width(), rect.height());
++		_applied = true;
++		owner->displayedBitmap = slot;
++		if (slot->pixels && !slot->pixels->empty()) {
++			Common::Rect resized = rect;
++			resized.setWidth(slot->pixels->w);
++			resized.setHeight(slot->pixels->h);
++			owner->setRelativeRect(resized);
++			owner->bitmapOverride = slot->pixels;
++		}
++		runtime->setSceneGraphDirty();
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void DisplayBitmapModifier::disable(Runtime *runtime) {
++	if (!_applied)
++		return;
++	_applied = false;
++	if (auto *owner = getVisualOwner(this)) {
++		owner->displayedBitmap.reset();
++		owner->bitmapOverride.reset();
++		Common::Rect rect = owner->getRelativeRect();
++		rect.setWidth(_originalSize.x);
++		rect.setHeight(_originalSize.y);
++		owner->setRelativeRect(rect);
++		runtime->setSceneGraphDirty();
++	}
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -173,14 +448,70 @@
+ }
+ 
+ bool ScaleBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::ScaleBitmapModifier &data) {
+-	return true;
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &ref = data.unknown2VarRef;
++	if (ref.type != Data::PlugInTypeTaggedValue::kVariableReference)
++		return false;
++	_bitmap = VarReference(ref.value.asVarRefGUID, "");
++	if (data.unknown4Int.type != Data::PlugInTypeTaggedValue::kInteger)
++		return false;
++	_mode = data.unknown4Int.value.asInt;
++	return true;
++}
++
++void ScaleBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void ScaleBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
+ }
+ 
+ bool ScaleBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState ScaleBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto variable = _bitmap.resolution.lock();
++	auto slot = variable ? variable->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (!slot || !slot->pixels || slot->pixels->empty())
++		return kVThreadReturn;
++	const auto &image = slot->pixels;
++	DynamicValue value = msg->getValue();
++	// Scale can receive a reference to the author's size variable.
++	if (value.getType() == DynamicValueTypes::kObject) {
++		auto obj = value.getObject().object.lock();
++		if (!obj || !obj->isModifier())
++			return kVThreadReturn;
++		auto *modifier = static_cast<Modifier *>(obj.get());
++		if (!modifier->isVariable())
++			return kVThreadReturn;
++		static_cast<VariableModifier *>(modifier)->varGetValue(value);
++	}
++	int32 w, h;
++	if (value.getType() == DynamicValueTypes::kPoint) {
++		w = value.getPoint().x;
++		h = value.getPoint().y;
++	} else if (value.roundToInt(w))
++		h = w;
++	else
++		return kVThreadReturn;
++
++	if (_mode != 1) {
++		if (w > 10000 || h > 10000 || w < 0 || h < 0)
++			return kVThreadReturn;
++		w = image->w * w / 100;
++		h = image->h * h / 100;
++	}
++	w = MAX<int32>(1, w);
++	h = MAX<int32>(1, h);
++	if (w > 4096 || h > 4096 || (w == image->w && h == image->h))
++		return kVThreadReturn;
++	Common::SharedPtr<Graphics::ManagedSurface> scaled(new Graphics::ManagedSurface(w, h, image->format));
++	scaled->blitFrom(*image, Common::Rect(image->w, image->h), Common::Rect(w, h));
++	slot->pixels = scaled;
++	runtime->setSceneGraphDirty();
+ 	return kVThreadReturn;
+ }
+ 
+@@ -207,15 +538,172 @@
+ SaveBitmapModifier::~SaveBitmapModifier() {
+ }
+ 
++void SaveBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++	_path.linkInternalReferences(scope);
++
++	// A copied modifier can share its GUID with its path variable. A
++	// self-reference cannot supply a string. Only accept a unique sibling.
++	if (_path.resolution.lock().get() == this) {
++		Structural *owner = findStructuralOwner();
++		if (!owner)
++			return;
++		Common::SharedPtr<Modifier> candidate;
++		for (const auto &mod : owner->getModifiers()) {
++			if (mod->getStaticGUID() == _path.guid && mod->isVariable() && mod->getParent().lock() == getParent().lock()) {
++				if (candidate)
++					return;
++				candidate = mod;
++			}
++		}
++		if (candidate)
++			_path.resolution = candidate;
++	}
++}
++
++void SaveBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
++	_path.visitInternalReferences(visitor);
++}
++
+ bool SaveBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::SaveBitmapModifier &data) {
++	if (data.unknown1Event.type != Data::PlugInTypeTaggedValue::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	const auto &path = data.unknown5VarRef;
++	const auto &bitmap = data.unknown2VarRef;
++	typedef Data::PlugInTypeTaggedValue Value;
++	if (bitmap.type == Value::kVariableReference) {
++		_bitmap = VarReference(bitmap.value.asVarRefGUID, "");
++		// A prompted export may leave the destination unset or point it
++		// back at the source bitmap, which cannot supply a file name.
++		if (path.type == Value::kVariableReference && path.value.asVarRefGUID != bitmap.value.asVarRefGUID)
++			_path = VarReference(path.value.asVarRefGUID, "");
++		else if ((path.type == Value::kNull || path.type == Value::kVariableReference) &&
++				data.unknown3Bool.type == Value::kBoolean && data.unknown3Bool.value.asBoolean &&
++				data.unknown4Bool.type == Value::kBoolean && !data.unknown4Bool.value.asBoolean)
++			_exportImage = true;
++	}
+ 	return true;
+ }
+ 
+ bool SaveBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
++}
++
++// A portable, single-page print target. Keep project strings out of the
++// PDF syntax and emit the original pixels, leaving scaling to the viewer.
++static bool writePrintPage(Common::WriteStream &out, const Graphics::ManagedSurface &image, const byte *palette, int orientation, bool fit) {
++	const int w = image.w, h = image.h;
++	if (w <= 0 || h <= 0 || uint64(w) * h > 0x1fffffff)
++		return false;
++
++	// Letter paper in points, 1/4 inch margins and a 96 dpi screen.
++	const bool landscape = orientation == 2 || (orientation == 0 && w > (fit ? h : 768));
++	const int width = landscape ? 792 : 612;
++	const int height = landscape ? 612 : 792;
++	const double scale = fit ? MIN(double(width - 36) / w, double(height - 36) / h) : 0.75;
++	const int dw = MAX(1, int(w * scale + 0.5));
++	const int dh = MAX(1, int(h * scale + 0.5));
++	const Common::String draw = Common::String::format("q %d 0 0 %d %d %d cm /Picture Do Q\n", dw, dh, (width - dw) / 2, (height - dh) / 2);
++
++	uint32 offsets[5];
++	out.writeString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
++	offsets[0] = out.pos();
++	out.writeString("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
++	offsets[1] = out.pos();
++	out.writeString("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
++	offsets[2] = out.pos();
++	out.writeString(Common::String::format("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] "
++			"/Resources << /XObject << /Picture 5 0 R >> >> /Contents 4 0 R >>\nendobj\n", width, height));
++	offsets[3] = out.pos();
++	out.writeString(Common::String::format("4 0 obj\n<< /Length %u >>\nstream\n", draw.size()));
++	out.writeString(draw);
++	out.writeString("endstream\nendobj\n");
++	offsets[4] = out.pos();
++	out.writeString(Common::String::format("5 0 obj\n<< /Type /XObject /Subtype /Image /Width %d /Height %d "
++			"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Length %d >>\nstream\n", w, h, w * h * 3));
++	Common::Array<byte> row;
++	row.resize(w * 3);
++	for (int y = 0; y < h; ++y) {
++		for (int x = 0; x < w; ++x) {
++			const uint32 pixel = image.getPixel(x, y);
++			byte *rgb = &row[x * 3];
++			if (image.format.bytesPerPixel == 1)
++				memcpy(rgb, palette + 3 * pixel, 3);
++			else
++				image.format.colorToRGB(pixel, rgb[0], rgb[1], rgb[2]);
++		}
++		if (out.write(&row[0], row.size()) != row.size())
++			return false;
++	}
++	out.writeString("\nendstream\nendobj\n");
++	const uint32 xref = out.pos();
++	out.writeString("xref\n0 6\n0000000000 65535 f \n");
++	for (uint32 offset : offsets)
++		out.writeString(Common::String::format("%010u 00000 n \n", offset));
++	out.writeString(Common::String::format("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%u\n%%%%EOF\n", xref));
++	return !out.err();
++}
++
++static void exportBitmap(Runtime *runtime, BitmapSlot &slot, bool print, int orientation = 0, bool fit = false) {
++	if (!slot.pixels)
++		return;
++	if (slot.pixels->empty()) {
++		// An event chain can assemble a page, capture it, export it and
++		// move it offstage before the next frame. Composite without
++		// presenting the temporary page or advancing the scheduler.
++		auto window = runtime->getMainWindow().lock();
++		if (window)
++			Render::renderProject(runtime, window.get(), nullptr);
++		if (slot.pixels->empty()) {
++			g_system->displayMessageOnOSD(_("Could not capture the picture."));
++			return;
++		}
++	}
++
++	const Graphics::ManagedSurface &image = *slot.pixels;
++	Common::SaveFileManager *manager = g_system->getSavefileManager();
++	const byte *palette = runtime->getGlobalPalette().getPalette();
++	for (uint i = 1; i <= 9999; ++i) {
++		Common::String name = Common::String::format(print ? "%s-print-%04u.pdf" : "%s-image-%04u.bmp", ConfMan.getActiveDomainName().c_str(), i);
++		if (manager->exists(name))
++			continue;
++		Common::ScopedPtr<Common::OutSaveFile> out(manager->openForSaving(name, false));
++		if (out && (print ? writePrintPage(*out, image, palette, orientation, fit) : Image::writeBMP(*out, image.rawSurface(), palette))) {
++			out->finalize();
++			if (!out->err()) {
++				g_system->displayMessageOnOSD(Common::U32String(name));
++				return;
++			}
++		}
++		if (out) {
++			out.reset();
++			manager->removeSavefile(name);
++		}
++		break;
++	}
++	g_system->displayMessageOnOSD(_("Could not export the picture."));
+ }
+ 
+ VThreadState SaveBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto var = _bitmap.resolution.lock();
++	auto slot = var ? var->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (_exportImage) {
++		if (slot)
++			exportBitmap(runtime, *slot, false);
++		return kVThreadReturn;
++	}
++	Common::String name = bitmapFileName(_path);
++	if (!slot || name.empty())
++		return kVThreadReturn;
++	// Capture fills its surface during composition. Snapshot the logical
++	// filename now, before another script can change the path variable.
++	if (slot->pixels && slot->pixels->empty()) {
++		VisualElement *owner = getVisualOwner(this);
++		if (owner && owner->pendingCapture.lock() == slot)
++			slot->captureSaves.push_back(name);
++	} else
++		slot->saveBMP(runtime, name);
+ 	return kVThreadReturn;
+ }
+ 
+@@ -242,15 +730,45 @@
+ PrintBitmapModifier::~PrintBitmapModifier() {
+ }
+ 
++void PrintBitmapModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_bitmap.linkInternalReferences(scope);
++}
++
++void PrintBitmapModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_bitmap.visitInternalReferences(visitor);
++}
++
+ bool PrintBitmapModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::PrintBitmapModifier &data) {
++	typedef Data::PlugInTypeTaggedValue Value;
++	if (data.unknown1Event.type != Value::kEvent || !_applyWhen.load(data.unknown1Event.value.asEvent))
++		return false;
++	// The two Windows projects use centered output without offset expressions.
++	if (data.unknown2VarRef.type == Value::kVariableReference && data.unknown3Bool.type == Value::kBoolean &&
++			data.unknown4Bool.type == Value::kBoolean && data.unknown5Int.type == Value::kInteger &&
++			data.unknown6Int.type == Value::kInteger && data.unknown6Int.value.asInt == 0) {
++		_bitmap = VarReference(data.unknown2VarRef.value.asVarRefGUID, "");
++		_prompt = data.unknown3Bool.value.asBoolean != 0;
++		_fit = data.unknown4Bool.value.asBoolean != 0;
++		_orientation = data.unknown5Int.value.asInt;
++	}
+ 	return true;
+ }
+ 
+ bool PrintBitmapModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _applyWhen.respondsTo(evt);
+ }
+ 
+ VThreadState PrintBitmapModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	auto var = _bitmap.resolution.lock();
++	auto slot = var ? var->getBitmapSlot() : Common::SharedPtr<BitmapSlot>();
++	if (!slot || !slot->pixels)
++		return kVThreadReturn;
++	if (_prompt) {
++		GUI::MessageDialog dialog(_("Save a printable PDF in the game save folder?"), _("Save"), _("Cancel"));
++		if (dialog.runModal() != GUI::kMessageOK)
++			return kVThreadReturn;
++	}
++	exportBitmap(runtime, *slot, true, _orientation, _fit);
+ 	return kVThreadReturn;
+ }
+ 
+@@ -278,18 +796,95 @@
+ }
+ 
+ bool PainterModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::PainterModifier &data) {
+-	return true;
++	typedef Data::PlugInTypeTaggedValue Value;
++	if (data.start.type != Value::kEvent || data.stop.type != Value::kEvent ||
++			data.tool.type != Value::kLabel || data.pane.type != Value::kInteger)
++		return false;
++	_brushes = data.brushes;
++	_pane = data.pane.value.asInt;
++	return _start.load(data.start.value.asEvent) && _stop.load(data.stop.value.asEvent);
++}
++
++MiniscriptInstructionOutcome PainterModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "paintbrush")
++		DynamicValueWriteFuncHelper<PainterModifier, &PainterModifier::setBrush, true>::create(this, result);
++	else if (attrib == "paintentirepane")
++		DynamicValueWriteFuncHelper<PainterModifier, &PainterModifier::paintEntirePane, true>::create(this, result);
++	else if (attrib == "sourcepane")
++		DynamicValueWriteIntegerHelper<int32>::create(&_pane, result);
++	else
++		return Modifier::writeRefAttribute(thread, result, attrib);
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome PainterModifier::paintEntirePane(MiniscriptThread *thread, const DynamicValue &value) {
++	int32 pane;
++	if (!value.roundToInt(pane))
++		return kMiniscriptInstructionOutcomeFailed;
++	if (pane > 0) {
++		if (VisualElement *owner = getVisualOwner(this)) {
++			owner->queuePaintPane(pane);
++			thread->getRuntime()->setSceneGraphDirty();
++		}
++	}
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome PainterModifier::setBrush(MiniscriptThread *thread, const DynamicValue &value) {
++	if (value.getType() == DynamicValueTypes::kString) {
++		for (uint i = 0; i < _brushes.size(); ++i) {
++			if (_brushes[i].name.equalsIgnoreCase(value.getString())) {
++				_brush = i + 1;
++				return kMiniscriptInstructionOutcomeContinue;
++			}
++		}
++	} else if (value.roundToInt(_brush)) {
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	return kMiniscriptInstructionOutcomeFailed;
+ }
+ 
+ bool PainterModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _start.respondsTo(evt) || _stop.respondsTo(evt) || (_painting && evt.eventType == EventIDs::kMouseTracking);
+ }
+ 
+ VThreadState PainterModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	if (_stop.respondsTo(msg->getEvent())) {
++		_painting = false;
++		return kVThreadReturn;
++	}
++	VisualElement *owner = getVisualOwner(this);
++	const Graphics::ManagedSurface *source = nullptr;
++	Graphics::ManagedSurface *canvas = owner ? owner->getPaintCanvas(source) : nullptr;
++	if (!canvas || !source || _pane < 1 || _pane > source->w / canvas->w || _brush < 1 || uint32(_brush) > _brushes.size())
++		return kVThreadReturn;
++	const Common::Point point = runtime->getCachedMousePosition() - owner->getCachedAbsoluteOrigin();
++	const auto &brush = _brushes[_brush - 1];
++	if (!_painting) {
++		_last = point;
++		_painting = true;
++	}
++	const int dx = point.x - _last.x, dy = point.y - _last.y;
++	const int steps = MAX(1, MAX(ABS(dx), ABS(dy)));
++	for (int i = 1; i <= steps; ++i) {
++		const int left = _last.x + int64(dx) * i / steps - brush.x;
++		const int top = _last.y + int64(dy) * i / steps - brush.y;
++		for (int y = 0; y < 16; ++y) {
++			if (top + y < 0 || top + y >= canvas->h)
++				continue;
++			for (int x = 0; x < 16; ++x) {
++				if (left + x >= 0 && left + x < canvas->w && (brush.rows[y] & (0x8000 >> x)))
++					canvas->setPixel(left + x, top + y, source->getPixel((_pane - 1) * canvas->w + left + x, top + y));
++			}
++		}
++	}
++	_last = point;
++	runtime->setSceneGraphDirty();
+ 	return kVThreadReturn;
+ }
+ 
+ void PainterModifier::disable(Runtime *runtime) {
++	_painting = false;
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -313,6 +908,22 @@
+ }
+ 
+ bool KeyStateModifier::load(const PlugInModifierLoaderContext &context, const Data::Hoologic::KeyStateModifier &data) {
++	return true;
++}
++
++bool KeyStateModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	// The Windows plug-in accepts both Macintosh and Windows names.
++	int mask;
++	if (attrib == "shift")
++		mask = Common::KBD_SHIFT;
++	else if (attrib == "option" || attrib == "alt")
++		mask = Common::KBD_ALT;
++	else if (attrib == "control" || attrib == "command")
++		mask = Common::KBD_CTRL;
++	else
++		return Modifier::readAttribute(thread, result, attrib);
++
++	result.setBool((g_system->getEventManager()->getModifierState() & mask) != 0);
+ 	return true;
+ }
+ 
+--- a/engines/mtropolis/plugin/hoologic.h
++++ b/engines/mtropolis/plugin/hoologic.h
+@@ -31,11 +31,15 @@
+ 
+ namespace Hoologic {
+ 
+-class BitmapVariableModifier : public Modifier {
++class BitmapVariableModifier : public VariableModifier {
+ public:
+ 	BitmapVariableModifier();
+ 	~BitmapVariableModifier();
+ 
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
++	bool varSetValue(MiniscriptThread *thread, const DynamicValue &value) override;
++	void varGetValue(DynamicValue &dest) const override;
++
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Hoologic::BitmapVariableModifier &data);
+ 
+ 	bool respondsToEvent(const Event &evt) const override;
+@@ -47,6 +51,8 @@
+ 	const char *debugGetTypeName() const override { return "BitmapVariable Modifier"; }
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
++
++	Common::SharedPtr<BitmapSlot> getBitmapSlot() const override;
+ 
+ private:
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+@@ -70,7 +76,13 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -92,7 +104,14 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
++	VarReference _path;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -114,7 +133,16 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++	Event _removeWhen;
++	Common::Point _originalSize;
++	bool _applied = false;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -136,7 +164,14 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
++	int32 _mode = 0;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -158,7 +193,15 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	VarReference _bitmap;
++	Event _applyWhen;
++
++	bool _exportImage = false;
++	VarReference _path;
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -180,7 +223,16 @@
+ 	void debugInspect(IDebugInspectionReport *report) const override;
+ #endif
+ 
+-private:
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
++
++private:
++	Event _applyWhen;
++	VarReference _bitmap;
++	bool _prompt = false;
++	bool _fit = false;
++	int32 _orientation = 0;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -189,6 +241,9 @@
+ public:
+ 	PainterModifier();
+ 	~PainterModifier();
++	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
++	MiniscriptInstructionOutcome paintEntirePane(MiniscriptThread *thread, const DynamicValue &value);
++	MiniscriptInstructionOutcome setBrush(MiniscriptThread *thread, const DynamicValue &value);
+ 
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Hoologic::PainterModifier &data);
+ 
+@@ -203,6 +258,12 @@
+ #endif
+ 
+ private:
++	Common::Array<Data::Hoologic::PainterModifier::Brush> _brushes;
++	Event _start, _stop;
++	int32 _brush = 1, _pane = 1;
++	bool _painting = false;
++	Common::Point _last;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -213,6 +274,7 @@
+ 	~KeyStateModifier();
+ 
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Hoologic::KeyStateModifier &data);
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
+ 
+ 	bool respondsToEvent(const Event &evt) const override;
+ 	VThreadState consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
+--- a/engines/mtropolis/plugin/hoologic_data.cpp
++++ b/engines/mtropolis/plugin/hoologic_data.cpp
+@@ -28,7 +28,7 @@
+ namespace Hoologic {
+ 
+ DataReadErrorCode BitmapVariableModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
+-	if (prefix.plugInRevision != 0)
++	if (prefix.plugInRevision != 0 && !(prefix.getRevision() == 2001 && prefix.plugInRevision == 1))
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	//Seemingly no data to load
+@@ -37,7 +37,7 @@
+ }
+ 
+ DataReadErrorCode CaptureBitmapModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
+-	if (prefix.plugInRevision != 0)
++	if (prefix.plugInRevision != 0 && !(prefix.getRevision() == 2001 && prefix.plugInRevision == 1))
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!unknown1Event.load(reader) || !unknown2VarRef.load(reader))
+@@ -60,7 +60,7 @@
+ 	if (prefix.plugInRevision != 0)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+-	if (!unknown1Event.load(reader) || !unknown2VarRef.load(reader) || !unknown3VarRef.load(reader))
++	if (!unknown1Event.load(reader) || !removeWhen.load(reader) || !unknown3VarRef.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+ 	return kDataReadErrorNone;
+@@ -87,7 +87,7 @@
+ }
+ 
+ DataReadErrorCode PrintBitmapModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
+-	if (prefix.plugInRevision != 0)
++	if (prefix.plugInRevision != 0 && !(prefix.getRevision() == 2001 && prefix.plugInRevision == 1))
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!unknown1Event.load(reader) || !unknown2VarRef.load(reader) || !unknown3Bool.load(reader) || !unknown4Bool.load(reader) || !unknown5Int.load(reader))
+@@ -100,10 +100,31 @@
+ }
+ 
+ DataReadErrorCode PainterModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
+-	if (prefix.plugInRevision != 0)
++	if (prefix.plugInRevision != 1 || reader.getDataFormat() != kDataFormatWindows)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+-	error("Data structure loading for the Painter modifier is not implemented.");
++	if (!start.load(reader) || !stop.load(reader) || !tool.load(reader) || !pane.load(reader) ||
++			!skip.load(reader) || !drawFirst.load(reader) || !color.load(reader) || !enabled.load(reader))
++		return kDataReadErrorReadFailed;
++
++	uint8 header[6];
++	uint32 count;
++	if (!reader.readBytes(header) || !reader.readU32(count) || prefix.subObjectSize < 66 ||
++			(prefix.subObjectSize - 66) % 70 || count != (prefix.subObjectSize - 66) / 70 || count > 65535)
++		return kDataReadErrorReadFailed;
++	brushes.resize(count);
++	for (Brush &brush : brushes) {
++		if (!reader.readU16(brush.id) || !reader.readU16(brush.y) || !reader.readU16(brush.x))
++			return kDataReadErrorReadFailed;
++		for (uint16 &row : brush.rows) {
++			if (!reader.readU16(row))
++				return kDataReadErrorReadFailed;
++		}
++		char name[33] = {};
++		if (!reader.read(name, 32))
++			return kDataReadErrorReadFailed;
++		brush.name = name;
++	}
+ 
+ 	return kDataReadErrorNone;
+ }
+--- a/engines/mtropolis/plugin/hoologic_data.h
++++ b/engines/mtropolis/plugin/hoologic_data.h
+@@ -74,7 +74,7 @@
+ 
+ struct DisplayBitmapModifier : public PlugInModifierData {
+ 	PlugInTypeTaggedValue unknown1Event;
+-	PlugInTypeTaggedValue unknown2VarRef;
++	PlugInTypeTaggedValue removeWhen;
+ 	PlugInTypeTaggedValue unknown3VarRef;
+ protected:
+ 	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
+@@ -113,6 +113,13 @@
+ };
+ 
+ struct PainterModifier : public PlugInModifierData {
++	struct Brush {
++		uint16 id, y, x;
++		uint16 rows[16];
++		Common::String name;
++	};
++	PlugInTypeTaggedValue start, stop, tool, pane, skip, drawFirst, color, enabled;
++	Common::Array<Brush> brushes;
+ protected:
+ 	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
+ };

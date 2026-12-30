@@ -1,0 +1,387 @@
+--- a/engines/mtropolis/plugin/thereware.cpp
++++ b/engines/mtropolis/plugin/thereware.cpp
+@@ -21,19 +21,205 @@
+ 
+ #include "mtropolis/plugin/thereware.h"
+ #include "mtropolis/plugins.h"
++#include "mtropolis/miniscript.h"
+ 
+ namespace MTropolis {
+ 
+ namespace Thereware {
+ 
+-RotatorModifier::RotatorModifier() {
++RotatorModifier::RotatorModifier() : _angle(0), _hasSize(false) {
+ }
+ 
+ RotatorModifier::~RotatorModifier() {
+ }
+ 
+ bool RotatorModifier::load(const PlugInModifierLoaderContext &context, const Data::Thereware::RotatorModifier &data) {
+-	return true;
++	if (data.unknown4Int.type == Data::PlugInTypeTaggedValue::kInteger)
++		_angle = data.unknown4Int.value.asInt;
++
++	if (data.ink.type == Data::PlugInTypeTaggedValue::kInteger)
++		_keyed = data.ink.value.asInt == 1;
++
++	// Offset from the sprite centre to the rotation axis (e.g. clock hands).
++	if (data.axisOffset.type == Data::PlugInTypeTaggedValue::kPoint) {
++		const Data::Point &pt = data.axisOffset.value.asPoint;
++		_pivot = Common::Point(pt.x, pt.y);
++	}
++	_sizeToFit = data.sizeToFit.type == Data::PlugInTypeTaggedValue::kBoolean && data.sizeToFit.value.asBoolean;
++
++	// ROTATORK stores the live size, current inset and reference size
++	// separately. Field 19 is not the script-visible size.
++	if (data.canvasInset.type == Data::PlugInTypeTaggedValue::kPoint) {
++		const Data::Point &pt = data.canvasInset.value.asPoint;
++		_canvasInset = Common::Point(pt.x, pt.y);
++	}
++	if (data.referenceSize.type == Data::PlugInTypeTaggedValue::kPoint) {
++		const Data::Point &pt = data.referenceSize.value.asPoint;
++		_referenceSize = Common::Point(pt.x, pt.y);
++	}
++	if (data.spriteSize.type == Data::PlugInTypeTaggedValue::kPoint) {
++		const Data::Point &pt = data.spriteSize.value.asPoint;
++		if (pt.x > 0 && pt.y > 0) {
++			_size = Common::Point(pt.x, pt.y);
++			_hasSize = true;
++		}
++	}
++	return true;
++}
++
++bool RotatorModifier::getRotation(double &degrees, Common::Point &size, Common::Point &pivot, bool &keyed) const {
++	degrees = _angle;
++	size = _size;
++	pivot = _pivot;
++	keyed = _keyed;
++	return _hasSize;
++}
++
++bool RotatorModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "ink") {
++		result.setInt(_keyed ? 1 : 0);
++		return true;
++	}
++	if (attrib == "angle") {
++		result.setFloat(_angle);
++		return true;
++	}
++	if (attrib == "axisoffset") {
++		result.setPoint(_pivot);
++		return true;
++	}
++	if (attrib == "size" || attrib == "width" || attrib == "height") {
++		if (!_hasSize) {
++			Structural *owner = findStructuralOwner();
++			if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++				return false;
++			const Common::Rect &rect = static_cast<VisualElement *>(owner)->getRelativeRect();
++			_size = Common::Point(rect.width(), rect.height());
++			_hasSize = true;
++		}
++		if (attrib == "width")
++			result.setInt(_size.x);
++		else if (attrib == "height")
++			result.setInt(_size.y);
++		else
++			result.setPoint(_size);
++		return true;
++	}
++	return Modifier::readAttribute(thread, result, attrib);
++}
++
++// The Windows Rotator fits a square around the displaced rotation axis.
++void RotatorModifier::resizeCanvas() {
++	if (!_sizeToFit || !_hasSize)
++		return;
++
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return;
++
++	VisualElement *element = static_cast<VisualElement *>(owner);
++	const Common::Rect &old = element->getRelativeRect();
++	const double x = _size.x / 2 + ABS(static_cast<int>(_pivot.x));
++	const double y = _size.y / 2 + ABS(static_cast<int>(_pivot.y));
++	const int side = 2 * (static_cast<int>(sqrt(x * x + y * y)) + 1);
++	// Preserve the reference sprite origin across consecutive size or axis writes.
++	if (side > 32767)
++		return;
++	const Common::Point inset((side - _referenceSize.x) / 2, (side - _referenceSize.y) / 2);
++	const int left = old.left + _canvasInset.x - inset.x;
++	const int top = old.top + _canvasInset.y - inset.y;
++	if (left < -32768 || top < -32768 || left + side > 32767 || top + side > 32767)
++		return;
++
++	_canvasInset = inset;
++	element->setRelativeRect(Common::Rect(left, top, left + side, top + side));
++}
++
++// ROTATORK.R95 exposes the same signed pair as size and width/height.
++// A write below two pixels is ignored, including either half of a pair.
++struct RotatorPointWriter : DynamicValueWritePointHelper {
++	enum Dimension { kSize, kWidth, kHeight, kAxis, kAxisX, kAxisY };
++
++	static MiniscriptInstructionOutcome write(MiniscriptThread *thread, const DynamicValue &value, void *object, uintptr dim) {
++		const DynamicValue &v = value.dereference();
++		RotatorModifier *rotator = static_cast<RotatorModifier *>(object);
++		const bool axis = dim == kAxis || dim == kAxisX || dim == kAxisY;
++		Common::Point &point = axis ? rotator->_pivot : rotator->_size;
++		Common::Point updated = point;
++		if (dim == kSize || dim == kAxis) {
++			if (v.getType() != DynamicValueTypes::kPoint)
++				return kMiniscriptInstructionOutcomeFailed;
++			updated = v.getPoint();
++			if (!axis && (updated.x < 2 || updated.y < 2))
++				return kMiniscriptInstructionOutcomeContinue;
++		} else {
++			int32 pixels;
++			if (!v.roundToInt(pixels))
++				return kMiniscriptInstructionOutcomeFailed;
++			if (pixels < (axis ? -32768 : 2) || pixels > 32767)
++				return kMiniscriptInstructionOutcomeContinue;
++			if (dim == kWidth || dim == kAxisX)
++				updated.x = pixels;
++			else
++				updated.y = pixels;
++		}
++		if (updated != point) {
++			point = updated;
++			rotator->resizeCanvas();
++			thread->getRuntime()->setSceneGraphDirty();
++		}
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++
++	static MiniscriptInstructionOutcome refAttrib(MiniscriptThread *, DynamicValueWriteProxy &proxy, void *object, uintptr dim, const Common::String &attrib) {
++		if ((dim != kSize && dim != kAxis) || (attrib != "x" && attrib != "y"))
++			return kMiniscriptInstructionOutcomeFailed;
++		proxy.pod.objectRef = object;
++		proxy.pod.ifc = DynamicValueWriteInterfaceGlue<RotatorPointWriter>::getInstance();
++		proxy.pod.ptrOrOffset = dim == kAxis ? (attrib == "x" ? kAxisX : kAxisY)
++				: (attrib == "x" ? kWidth : kHeight);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++};
++
++MiniscriptInstructionOutcome RotatorModifier::scriptSetInk(MiniscriptThread *thread, const DynamicValue &value) {
++	int32 ink;
++	if (!value.roundToInt(ink) || (ink != 0 && ink != 1))
++		return kMiniscriptInstructionOutcomeFailed;
++	if (_keyed != (ink == 1)) {
++		_keyed = ink == 1;
++		thread->getRuntime()->setSceneGraphDirty();
++	}
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++MiniscriptInstructionOutcome RotatorModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "ink") {
++		DynamicValueWriteFuncHelper<RotatorModifier, &RotatorModifier::scriptSetInk, true>::create(this, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	if (attrib == "angle") {
++		thread->getRuntime()->setSceneGraphDirty();
++		DynamicValueWriteFloatHelper<double>::create(&_angle, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	if (attrib == "axisoffset") {
++		result.pod.objectRef = this;
++		result.pod.ptrOrOffset = RotatorPointWriter::kAxis;
++		result.pod.ifc = DynamicValueWriteInterfaceGlue<RotatorPointWriter>::getInstance();
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	if (attrib == "size" || attrib == "width" || attrib == "height") {
++		DynamicValue initialSize;
++		if (!readAttribute(thread, initialSize, attrib))
++			return kMiniscriptInstructionOutcomeFailed;
++		result.pod.objectRef = this;
++		result.pod.ptrOrOffset = attrib == "width" ? RotatorPointWriter::kWidth :
++				attrib == "height" ? RotatorPointWriter::kHeight : RotatorPointWriter::kSize;
++		result.pod.ifc = DynamicValueWriteInterfaceGlue<RotatorPointWriter>::getInstance();
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	return Modifier::writeRefAttribute(thread, result, attrib);
+ }
+ 
+ bool RotatorModifier::respondsToEvent(const Event &evt) const {
+@@ -68,18 +254,70 @@
+ }
+ 
+ bool TrackerModifier::load(const PlugInModifierLoaderContext &context, const Data::Thereware::TrackerModifier &data) {
++	// Observed mouse mode. The label's first word identifies a sibling
++	// Rotator in each instance of the shared behavior.
++	using Value = Data::PlugInTypeTaggedValue;
++	Event start, stop;
++	if (data.unknown1Event.type == Value::kEvent && start.load(data.unknown1Event.value.asEvent)
++			&& data.unknown2Event.type == Value::kEvent && stop.load(data.unknown2Event.value.asEvent)
++			&& ((start.eventType == EventIDs::kMouseDown && stop.eventType == EventIDs::kMouseUp)
++				|| (start.eventType == EventIDs::kAuthorMessage && stop.eventType == EventIDs::kAuthorMessage && start != stop))
++			&& data.unknown3Label.type == Value::kLabel && data.unknown3Label.value.asLabel.superGroupID == 6
++			&& data.unknown5Int.type == Value::kInteger && data.unknown5Int.value.asInt == 0) {
++		_start = start;
++		_stop = stop;
++		_rotatorID = data.unknown3Label.value.asLabel.labelID;
++	}
+ 	return true;
+ }
+ 
+ bool TrackerModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _rotatorID && (_start.respondsTo(evt) || _stop.respondsTo(evt) ||
++			(_tracking && evt.eventType == EventIDs::kMouseTracking));
+ }
+ 
+ VThreadState TrackerModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	const Event &event = msg->getEvent();
++	if (_start.respondsTo(event))
++		_tracking = true;
++	if (!_tracking)
++		return kVThreadReturn;
++	if (_stop.respondsTo(event))
++		_tracking = false;
++
++	Structural *owner = findStructuralOwner();
++	Common::SharedPtr<RuntimeObject> parent = getParent().lock();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual() || !parent)
++		return kVThreadReturn;
++	IModifierContainer *siblings = nullptr;
++	if (parent->isModifier())
++		siblings = static_cast<Modifier *>(parent.get())->getChildContainer();
++	else if (parent.get() == owner)
++		siblings = owner;
++	if (!siblings || msg->getValue().getType() != DynamicValueTypes::kPoint)
++		return kVThreadReturn;
++
++	VisualElement *visual = static_cast<VisualElement *>(owner);
++	Common::Point delta = msg->getValue().getPoint() - visual->getCachedAbsoluteOrigin();
++	const Common::Rect &rect = visual->getRelativeRect();
++	delta.x -= rect.width() / 2;
++	delta.y -= rect.height() / 2;
++	if (delta.x || delta.y) {
++		double angle = atan2(-double(delta.y), double(delta.x)) * (180.0 / M_PI);
++		if (angle < 0)
++			angle += 360.0;
++		for (const auto &modifier : siblings->getModifiers()) {
++			if (modifier->getStaticGUID() == _rotatorID && modifier->setRotationAngle(angle)) {
++				runtime->setSceneGraphDirty();
++				break;
++			}
++		}
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void TrackerModifier::disable(Runtime *runtime) {
++	_tracking = false;
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -89,7 +327,9 @@
+ #endif
+ 
+ Common::SharedPtr<Modifier> TrackerModifier::shallowClone() const {
+-	return Common::SharedPtr<Modifier>(new TrackerModifier(*this));
++	Common::SharedPtr<TrackerModifier> clone(new TrackerModifier(*this));
++	clone->_tracking = false;
++	return clone;
+ }
+ 
+ const char *TrackerModifier::getDefaultName() const {
+--- a/engines/mtropolis/plugin/thereware.h
++++ b/engines/mtropolis/plugin/thereware.h
+@@ -79,6 +79,11 @@
+ public:
+ 	RotatorModifier();
+ 	~RotatorModifier();
++	bool setRotationAngle(double degrees) override { _angle = degrees; return true; }
++	bool getRotation(double &degrees, Common::Point &size, Common::Point &pivot, bool &keyed) const override;
++
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
++	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
+ 
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::Thereware::RotatorModifier &data);
+ 
+@@ -93,6 +98,18 @@
+ #endif
+ 
+ private:
++	double _angle;
++	Common::Point _size;
++	Common::Point _pivot;
++	Common::Point _canvasInset;
++	Common::Point _referenceSize;
++	bool _hasSize;
++	bool _sizeToFit = false;
++	bool _keyed = true;
++	MiniscriptInstructionOutcome scriptSetInk(MiniscriptThread *thread, const DynamicValue &value);
++
++	friend struct RotatorPointWriter;
++	void resizeCanvas();
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+@@ -115,6 +132,10 @@
+ #endif
+ 
+ private:
++	Event _start, _stop;
++	uint32 _rotatorID = 0;
++	bool _tracking = false;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+--- a/engines/mtropolis/plugin/thereware_data.cpp
++++ b/engines/mtropolis/plugin/thereware_data.cpp
+@@ -34,13 +34,13 @@
+ 	if (!unknown1Event.load(reader) || !unknown2Event.load(reader) || !unknown3Bool.load(reader) || !unknown4Int.load(reader) || !unknown5Float.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+-	if (!unknown6Bool.load(reader) || !unknown7Point.load(reader) || !unknown8Int.load(reader) || !unknown9Bool.load(reader) || !unknown10Int.load(reader))
+-		return kDataReadErrorReadFailed;
+-
+-	if (!unknown11Event.load(reader) || !unknown12Label.load(reader) || !unknown13Null.load(reader) || !unknown14Int.load(reader) || !unknown15Point.load(reader))
+-		return kDataReadErrorReadFailed;
+-
+-	if (!unknown16Point.load(reader) || !unknown17Point.load(reader) || !unknown18Bool.load(reader) || !unknown19Point.load(reader) || !unknown20Int.load(reader))
++	if (!unknown6Bool.load(reader) || !axisOffset.load(reader) || !ink.load(reader) || !unknown9Bool.load(reader) || !unknown10Int.load(reader))
++		return kDataReadErrorReadFailed;
++
++	if (!unknown11Event.load(reader) || !unknown12Label.load(reader) || !unknown13Null.load(reader) || !unknown14Int.load(reader) || !spriteSize.load(reader))
++		return kDataReadErrorReadFailed;
++
++	if (!canvasInset.load(reader) || !referenceSize.load(reader) || !sizeToFit.load(reader) || !unknown19Point.load(reader) || !unknown20Int.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+ 	return kDataReadErrorNone;
+--- a/engines/mtropolis/plugin/thereware_data.h
++++ b/engines/mtropolis/plugin/thereware_data.h
+@@ -109,18 +109,18 @@
+ 	PlugInTypeTaggedValue unknown4Int;
+ 	PlugInTypeTaggedValue unknown5Float;
+ 	PlugInTypeTaggedValue unknown6Bool;
+-	PlugInTypeTaggedValue unknown7Point;
+-	PlugInTypeTaggedValue unknown8Int;
++	PlugInTypeTaggedValue axisOffset;
++	PlugInTypeTaggedValue ink;
+ 	PlugInTypeTaggedValue unknown9Bool;
+ 	PlugInTypeTaggedValue unknown10Int;
+ 	PlugInTypeTaggedValue unknown11Event;
+ 	PlugInTypeTaggedValue unknown12Label;
+ 	PlugInTypeTaggedValue unknown13Null;
+ 	PlugInTypeTaggedValue unknown14Int;
+-	PlugInTypeTaggedValue unknown15Point;
+-	PlugInTypeTaggedValue unknown16Point;
+-	PlugInTypeTaggedValue unknown17Point;
+-	PlugInTypeTaggedValue unknown18Bool;
++	PlugInTypeTaggedValue spriteSize;
++	PlugInTypeTaggedValue canvasInset;
++	PlugInTypeTaggedValue referenceSize;
++	PlugInTypeTaggedValue sizeToFit;
+ 	PlugInTypeTaggedValue unknown19Point;
+ 	PlugInTypeTaggedValue unknown20Int;
+ protected:

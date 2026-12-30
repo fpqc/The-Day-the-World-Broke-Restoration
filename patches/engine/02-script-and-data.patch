@@ -1,0 +1,1129 @@
+--- a/engines/mtropolis/data.cpp
++++ b/engines/mtropolis/data.cpp
+@@ -455,6 +455,11 @@
+ 		if (!value.asPoint.load(valueReader))
+ 			return false;
+ 		break;
++	case kRect:
++		value.constructField(&ValueUnion::asRect);
++		if (!value.asRect.load(valueReader))
++			return false;
++		break;
+ 	case kIntegerRange:
+ 		value.constructField(&ValueUnion::asIntegerRange);
+ 		if (!value.asIntegerRange.load(valueReader))
+@@ -463,6 +468,11 @@
+ 	case kFloat:
+ 		value.constructField(&ValueUnion::asFloat);
+ 		if (!value.asFloat.load(valueReader))
++			return false;
++		break;
++	case kVector:
++		value.constructField(&ValueUnion::asVector);
++		if (!value.asVector.load(valueReader))
+ 			return false;
+ 		break;
+ 	case kBool:
+@@ -1313,8 +1323,20 @@
+ }
+ 
+ DataReadErrorCode SaveAndRestoreModifier::load(DataReader &reader) {
+-	if (_revision != 1001)
+-		return kDataReadErrorUnsupportedRevision;
++	if (_revision == 2000) {
++		// The second tagged value supplies a path at message time.
++		uint8 pathNameLength, pathStringLength;
++		if (!modHeader.load(reader, true) || !reader.readBytes(unknown1) || !saveWhen.load(reader) || !restoreWhen.load(reader)
++				|| !saveOrRestoreValue.load(reader) || !pathSource.load(reader) || !reader.skip(4)
++				|| !reader.readU8(lengthOfVariableName) || !reader.readU8(lengthOfVariableString)
++				|| !reader.readU8(pathNameLength) || !reader.readU8(pathStringLength) || !reader.readU8(lengthOfFileName) || !reader.skip(1)
++				|| !reader.readNonTerminatedStr(varName, lengthOfVariableName) || !reader.readNonTerminatedStr(varString, lengthOfVariableString)
++				|| !reader.readNonTerminatedStr(pathName, pathNameLength) || !reader.readNonTerminatedStr(pathString, pathStringLength)
++				|| !reader.readNonTerminatedStr(fileName, lengthOfFileName))
++			return kDataReadErrorReadFailed;
++
++		return kDataReadErrorNone;
++	}
+ 
+ 	if (!modHeader.load(reader, _revision >= 2000) || !reader.readBytes(unknown1) || !saveWhen.load(reader) || !restoreWhen.load(reader)
+ 		|| !saveOrRestoreValue.load(reader) || !reader.readBytes(unknown5) || !reader.readU8(lengthOfFilePath)
+@@ -1542,7 +1564,7 @@
+ }
+ 
+ DataReadErrorCode DragMotionModifier::load(DataReader &reader) {
+-	if (_revision != 1000)
++	if (_revision != 1000 && _revision != 2000)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!modHeader.load(reader, _revision >= 2000))
+@@ -1619,7 +1641,7 @@
+ }
+ 
+ DataReadErrorCode ElementTransitionModifier::load(DataReader &reader) {
+-	if (_revision != 1001)
++	if (_revision != 1001 && _revision != 2001)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!modHeader.load(reader, _revision >= 2000))
+@@ -1828,7 +1850,7 @@
+ }
+ 
+ DataReadErrorCode ImageEffectModifier::load(DataReader &reader) {
+-	if (_revision != 1000)
++	if (_revision != 1000 && _revision != 2000)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!modHeader.load(reader, _revision >= 2000) || !reader.readU32(flags) || !reader.readU16(type) || !applyWhen.load(reader) || !removeWhen.load(reader)
+@@ -1883,12 +1905,13 @@
+ }
+ 
+ DataReadErrorCode CompoundVariableModifier::load(DataReader &reader) {
+-	if (_revision != 1)
++	if (_revision != 1 && _revision != 2)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!reader.readU32(modifierFlags) || !reader.readU32(sizeIncludingTag) || !reader.readBytes(unknown1)
+ 		|| !reader.readU32(guid) || !reader.readBytes(unknown4) || !reader.readU32(unknown5)
+ 		|| !editorLayoutPosition.load(reader) || !reader.readU16(lengthOfName) || !reader.readU16(numChildren)
++		|| (_revision == 2 && !reader.skip(4))
+ 		|| !reader.readTerminatedStr(name, lengthOfName) || !reader.readBytes(unknown7))
+ 		return kDataReadErrorReadFailed;
+ 
+@@ -1951,7 +1974,7 @@
+ }
+ 
+ DataReadErrorCode PointVariableModifier::load(DataReader &reader) {
+-	if (_revision != 1000)
++	if (_revision != 1000 && _revision != 2000)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!modHeader.load(reader, _revision >= 2000) || !reader.readBytes(unknown5) || !value.load(reader))
+@@ -1964,7 +1987,7 @@
+ }
+ 
+ DataReadErrorCode FloatingPointVariableModifier::load(DataReader &reader) {
+-	if (_revision != 1000)
++	if (_revision != 1000 && _revision != 2000)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+ 	if (!modHeader.load(reader, _revision >= 2000) || !reader.readBytes(unknown1) || !reader.readPlatformFloat(value))
+@@ -1977,10 +2000,14 @@
+ }
+ 
+ DataReadErrorCode StringVariableModifier::load(DataReader &reader) {
+-	if (_revision != 1000)
+-		return kDataReadErrorUnsupportedRevision;
+-
+-	if (!modHeader.load(reader, _revision >= 2000) || !reader.readU32(lengthOfString) || !reader.readBytes(unknown1) || !reader.readTerminatedStr(value, lengthOfString))
++	if (_revision != 1000 && _revision != 2000)
++		return kDataReadErrorUnsupportedRevision;
++
++	if (!modHeader.load(reader, _revision >= 2000) || !reader.readU32(lengthOfString) || !reader.readBytes(unknown1))
++		return kDataReadErrorReadFailed;
++
++	// Version 2 stores the string value without the trailing NUL.
++	if (_revision == 2000 ? !reader.readNonTerminatedStr(value, lengthOfString) : !reader.readTerminatedStr(value, lengthOfString))
+ 		return kDataReadErrorReadFailed;
+ 
+ 	return kDataReadErrorNone;
+@@ -2017,6 +2044,11 @@
+ 		|| !reader.readU32(unknown4) || !editorLayoutPosition.load(reader) || !reader.readU16(lengthOfName))
+ 		return kDataReadErrorReadFailed;
+ 
++	// Version 2 adds four bytes between the name length and the name.
++	const uint32 headerSize = (_revision == 2001) ? 56 : 52;
++	if (_revision == 2001 && !reader.skip(4))
++		return kDataReadErrorReadFailed;
++
+ 	if (lengthOfName > 0 && !reader.readTerminatedStr(name, lengthOfName))
+ 		return kDataReadErrorReadFailed;
+ 
+@@ -2035,9 +2067,19 @@
+ 		subObjectSize -= lengthOfName;
+ 	}
+ 
+-	if (subObjectSize < 52)
+-		return kDataReadErrorReadFailed;
+-	subObjectSize -= 52;
++	if (subObjectSize < headerSize)
++		return kDataReadErrorReadFailed;
++	subObjectSize -= headerSize;
++
++	// Empty 2.0 modifiers (e.g. SysInfo) end at the name. Only a
++	// nonempty payload repeats its revision. Its loader still decides
++	// whether the body may be empty.
++	if (_revision == 2001 && subObjectSize != 0) {
++		uint16 payloadRevision;
++		if (subObjectSize < 2 || !reader.readU16(payloadRevision) || payloadRevision != plugInRevision)
++			return kDataReadErrorReadFailed;
++		subObjectSize -= 2;
++	}
+ 
+ 	return kDataReadErrorNone;
+ }
+@@ -2571,7 +2613,16 @@
+ 	case DataObjectTypes::kSoundFadeModifier:
+ 		dataObject = new SoundFadeModifier();
+ 		break;
++	case DataObjectTypes::kSaveAndRestoreModifierV2:
++		if (revision != 2000)
++			return kDataReadErrorUnsupportedRevision;
++		// The runtime and modifier factory use a single save/restore type.
++		type = DataObjectTypes::kSaveAndRestoreModifier;
++		dataObject = new SaveAndRestoreModifier();
++		break;
+ 	case DataObjectTypes::kSaveAndRestoreModifier:
++		if (revision != 1001)
++			return kDataReadErrorUnsupportedRevision;
+ 		dataObject = new SaveAndRestoreModifier();
+ 		break;
+ 	case DataObjectTypes::kMessengerModifier:
+--- a/engines/mtropolis/data.h
++++ b/engines/mtropolis/data.h
+@@ -215,6 +215,7 @@
+ 	kColorTableModifier						= 0x4c4,
+ 	kSoundFadeModifier						= 0x4ce,
+ 	kSaveAndRestoreModifier					= 0x4d8,
++	kSaveAndRestoreModifierV2				= 0x4e2,
+ 
+ 	kCompoundVariableModifier				= 0x2c7,
+ 	kBooleanVariableModifier				= 0x321,
+@@ -428,7 +429,9 @@
+ 		kString = 0x0d, // String data is stored externally from the value
+ 		kPoint = 0x10,
+ 		kIntegerRange = 0x11,
++		kRect = 0x13,
+ 		kFloat = 0x15,
++		kVector = 0x16,
+ 		kBool = 0x1a,
+ 		kIncomingData = 0x1b,
+ 		kVariableReference = 0x1c,
+@@ -445,11 +448,13 @@
+ 
+ 		uint8 asBool;
+ 		XPFloatPOD asFloat;
++		XPFloatVector asVector;
+ 		int32 asInteger;
+ 		IntRange asIntegerRange;
+ 		VariableReference asVariableReference;
+ 		Label asLabel;
+ 		Point asPoint;
++		Rect asRect;
+ 
+ 		template<class T>
+ 		void constructField(T ValueUnion::*fieldPtr);
+@@ -1135,6 +1140,9 @@
+ 	Event saveWhen;
+ 	Event restoreWhen;
+ 	InternalTypeTaggedValue saveOrRestoreValue;
++	InternalTypeTaggedValue pathSource;
++	Common::String pathName;
++	Common::String pathString;
+ 
+ 	uint8 unknown5[8];
+ 
+@@ -1541,7 +1549,7 @@
+ 		kDetectLeftEdge = 0x0400,
+ 		kDetectRightEdge = 0x0200,
+ 		kDetectExiting = 0x0100, // Off = once exited
+-		kWhileDetected = 0x0080, // Off = on first detected
++		kOnFirstDetection = 0x0080,
+ 	};
+ 
+ 	TypicalModifierHeader modHeader;
+--- a/engines/mtropolis/miniscript.cpp
++++ b/engines/mtropolis/miniscript.cpp
+@@ -94,7 +94,7 @@
+ 	// Resolve using name lookups since there are some known cases where the GUID is broken
+ 	// e.g. "bArriveFromCutScene" in "Set bArriveFromCutScene on PE" in Obsidian
+ 	for (Common::Array<LocalRef>::iterator it = _localRefs.begin(), itEnd = _localRefs.end(); it != itEnd; ++it)
+-		it->resolution = scope->resolve(it->guid, it->name, false);
++		it->resolution = scope->resolveLocal(it->guid, it->name);
+ 
+ 	for (Common::Array<GlobalRef>::iterator it = _globalRefs.begin(), itEnd = _globalRefs.end(); it != itEnd; ++it)
+ 		it->resolution = scope->resolve(it->guid, "", true);
+@@ -132,10 +132,22 @@
+ 	}
+ }
+ 
+-Common::WeakPtr<RuntimeObject> MiniscriptReferences::getRefByIndex(uint index) const {
++Common::WeakPtr<RuntimeObject> MiniscriptReferences::getRefByIndex(uint index, MiniscriptThread *thread) {
+ 	if (index >= _localRefs.size())
+ 		return Common::WeakPtr<RuntimeObject>();
+-	return _localRefs[index].resolution;
++
++	LocalRef &ref = _localRefs[index];
++	Project *project = thread->getRuntime()->getProject();
++	Common::SharedPtr<RuntimeObject> linked = ref.resolution.lock();
++	if (project->getPlatform() != kProjectPlatformWindows || (linked && !linked->isModifier()))
++		return ref.resolution;
++
++	// BASIC discards the pointer after each 0x1f9 push. Keep the
++	// corrected ID, but a rename or move may affect the very next push.
++	Common::SharedPtr<RuntimeObject> target = VarReference::resolveLocal(thread->getModifier(), ref.guid, ref.name, project->getRuntimeVersion()).lock();
++	if (target)
++		ref.guid = target->getStaticGUID();
++	return target;
+ }
+ 
+ Common::WeakPtr<RuntimeObject> MiniscriptReferences::getGlobalRefByIndex(uint index) const {
+@@ -207,6 +219,44 @@
+ 	return true;
+ }
+ 
++// mTropolis 2 stores a function name in the program's attribute table.
++class ArgumentSeparator : public MiniscriptInstruction {
++public:
++	// Each argument is already on the stack. Keep instruction slots for jumps.
++	MiniscriptInstructionOutcome execute(MiniscriptThread *) const override {
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++};
++
++// The 2.0 player requests a synchronous display update without advancing time.
++class Redraw : public MiniscriptInstruction {
++public:
++	MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override {
++		thread->getRuntime()->drawFrame();
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++};
++
++class NamedFunction : public MiniscriptInstruction {
++public:
++	NamedFunction(uint32 name, uint32 count) : _name(name), _count(count) {}
++	MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
++
++private:
++	uint32 _name;
++	uint32 _count;
++};
++
++template<>
++bool MiniscriptInstructionLoader<NamedFunction>::loadInstruction(void *dest, uint32 instrFlags, Data::DataReader &reader, IMiniscriptInstructionParserFeedback &feedback) {
++	uint32 name, count;
++	if (!reader.readU32(name) || !reader.readU32(count))
++		return false;
++
++	new (dest) NamedFunction(name, count);
++	return true;
++}
++
+ template<>
+ bool MiniscriptInstructionLoader<MiniscriptInstructions::GetChild>::loadInstruction(void *dest, uint32 instrFlags, Data::DataReader &instrDataReader, IMiniscriptInstructionParserFeedback &feedback) {
+ 	uint32 childAttribute;
+@@ -229,8 +279,9 @@
+ 
+ template<>
+ bool MiniscriptInstructionLoader<MiniscriptInstructions::Jump>::loadInstruction(void *dest, uint32 instrFlags, Data::DataReader &instrDataReader, IMiniscriptInstructionParserFeedback &feedback) {
+-	uint32 jumpFlags, unknown, instrOffset;
+-	if (!instrDataReader.readU32(jumpFlags) || !instrDataReader.readU32(unknown) || !instrDataReader.readU32(instrOffset))
++	uint32 jumpFlags, unknown;
++	int32 instrOffset;
++	if (!instrDataReader.readU32(jumpFlags) || !instrDataReader.readU32(unknown) || !instrDataReader.readS32(instrOffset))
+ 		return false;
+ 
+ 	bool isConditional = (jumpFlags == 2);
+@@ -252,7 +303,20 @@
+ 
+ 	if (dataType == 0)
+ 		new (dest) MiniscriptInstructions::PushValue(MiniscriptInstructions::PushValue::kDataTypeNull, nullptr, false);
+-	else if (dataType == 0x15) {
++	else if (dataType == Data::InternalTypeTaggedValue::kPoint) {
++		Data::Point point;
++		if (!point.load(instrDataReader))
++			return false;
++		Common::Point value(point.x, point.y);
++		new (dest) MiniscriptInstructions::PushValue(MiniscriptInstructions::PushValue::kDataTypePoint, &value, false);
++	} else if (dataType == Data::InternalTypeTaggedValue::kRect) {
++		Data::Rect rect;
++		if (!rect.load(instrDataReader))
++			return false;
++		Common::Rect value;
++		rect.toScummVMRectUnchecked(value);
++		new (dest) MiniscriptInstructions::PushValue(MiniscriptInstructions::PushValue::kDataTypeRect, &value, false);
++	} else if (dataType == 0x15) {
+ 		Common::XPFloat f;
+ 		if (!instrDataReader.readPlatformFloat(f))
+ 			return false;
+@@ -470,8 +534,188 @@
+ 	return true;
+ }
+ 
++// Windows 2.0 uses separate CR and LF delimiters. Only Word collapses
++// consecutive delimiters. Count and extraction handle leading breaks
++// differently, so do not tokenize both operations with split().
++static bool readTextUnit(const Common::String &text, bool word, const DynamicValue *index, DynamicValue &result) {
++	auto separator = [word](char c) {
++		return c == '\r' || c == '\n' || (word && (c == ' ' || c == '\t'));
++	};
++	auto count = [&]() {
++		int32 n = 0;
++		bool prev = false;
++		for (char c : text) {
++			bool split = separator(c);
++			if (split && (!word || !prev))
++				++n;
++			prev = split;
++		}
++		if (!text.empty() && !prev)
++			++n;
++		if (!text.empty() && separator(text[0]))
++			--n;
++		return n;
++	};
++	if (!index) {
++		result.setInt(count());
++		return true;
++	}
++
++	int32 first, last;
++	if (index->getType() == DynamicValueTypes::kIntegerRange) {
++		first = index->getIntRange().min;
++		last = index->getIntRange().max;
++	} else if (index->roundToInt(first)) {
++		last = first;
++	} else {
++		return false;
++	}
++	auto bounds = [&](int32 n, uint32 &start, uint32 &end) {
++		if (n < 0)
++			n += count() + 1;
++		start = end = 0;
++		while (n > 0) {
++			if (word) {
++				while (start < text.size() && separator(text[start]))
++					++start;
++			}
++			end = start;
++			while (end < text.size() && !separator(text[end]))
++				++end;
++			if (--n == 0)
++				break;
++			if (end == text.size()) {
++				start = end;
++				break;
++			}
++			start = end + 1;
++		}
++	};
++	uint32 a, b, c, d;
++	bounds(first, a, b);
++	bounds(last, c, d);
++	uint32 begin = MIN(a, c);
++	result.setString(text.substr(begin, MAX(b, d) - begin));
++	return true;
++}
++
++MiniscriptInstructionOutcome NamedFunction::execute(MiniscriptThread *thread) const {
++	const auto &names = thread->getProgram()->getAttributes();
++	if (_name >= names.size() || !_count || _count > 4 || thread->getStackSize() < _count) {
++		thread->error("Invalid named function call");
++		return kMiniscriptInstructionOutcomeFailed;
++	}
++
++	const Common::String &name = names[_name].name;
++	for (uint i = 0; i < _count; i++) {
++		MiniscriptInstructionOutcome outcome = thread->dereferenceRValue(i);
++		if (outcome != kMiniscriptInstructionOutcomeContinue)
++			return outcome;
++	}
++	auto arg = [thread, this](uint i) -> DynamicValue & {
++		return thread->getStackValueFromTop(_count - 1 - i).value;
++	};
++	DynamicValue result;
++	if (name == "stringlength" && _count == 1 && arg(0).getType() == DynamicValueTypes::kString) {
++		result.setInt(arg(0).getString().size());
++	} else if ((name == "wordcount" || name == "paragraphcount") && _count == 1 && arg(0).getType() == DynamicValueTypes::kString) {
++		readTextUnit(arg(0).getString(), name == "wordcount", nullptr, result);
++	} else if ((name == "word" || name == "paragraph") && _count == 2 && arg(1).getType() == DynamicValueTypes::kString) {
++		if (!readTextUnit(arg(1).getString(), name == "word", &arg(0), result)) {
++			thread->error("Expected a text index or range");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++	} else if (name == "equalstrings" && (_count == 2 || _count == 3) &&
++			arg(0).getType() == DynamicValueTypes::kString && arg(1).getType() == DynamicValueTypes::kString) {
++		const auto &left = arg(0).getString();
++		const auto &right = arg(1).getString();
++		result.setBool(_count == 3 && miniscriptEvaluateTruth(arg(2)) ? left == right : left.equalsIgnoreCase(right));
++	} else if (name == "lowercase" && _count == 1 && arg(0).getType() == DynamicValueTypes::kString) {
++		Common::String text = arg(0).getString();
++		text.toLowercase();
++		result.setString(text);
++	} else if (name == "chartoascii" && _count == 1 && arg(0).getType() == DynamicValueTypes::kString) {
++		const auto &text = arg(0).getString();
++		result.setInt(text.empty() ? 0 : static_cast<byte>(text[0]));
++	} else if (name == "insertstring" && _count == 3 && arg(0).getType() == DynamicValueTypes::kString &&
++			arg(1).getType() == DynamicValueTypes::kString) {
++		int32 pos;
++		if (!arg(2).roundToInt(pos)) {
++			thread->error("Invalid InsertString position");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++		Common::String text = arg(1).getString();
++		if (pos < 0)
++			pos += text.size() + 1;
++		text.insertString(arg(0).getString(), CLIP<int32>(pos, 1, text.size() + 1) - 1);
++		result.setString(text);
++	} else if (name == "deletestring" && _count == 2 && arg(1).getType() == DynamicValueTypes::kString) {
++		Common::String text = arg(1).getString();
++		int32 first, last;
++		if (arg(0).getType() == DynamicValueTypes::kIntegerRange) {
++			first = arg(0).getIntRange().min;
++			last = arg(0).getIntRange().max;
++		} else if (arg(0).roundToInt(first)) {
++			last = first;
++		} else {
++			thread->error("DeleteString expects an index or range");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++		if (first < 0)
++			first += text.size() + 1;
++		if (last < 0)
++			last += text.size() + 1;
++		if (first >= 1 && last >= first && (uint32)last <= text.size())
++			text.erase(first - 1, last - first + 1);
++		result.setString(text);
++	} else if (name == "findstringrange" && _count >= 2 && arg(0).getType() == DynamicValueTypes::kString &&
++			arg(1).getType() == DynamicValueTypes::kString) {
++		Common::String needle = arg(0).getString();
++		Common::String text = arg(1).getString();
++		if (_count < 3 || !miniscriptEvaluateTruth(arg(2))) {
++			needle.toLowercase();
++			text.toLowercase();
++		}
++		int32 index = 1;
++		if (_count == 4 && !arg(3).roundToInt(index)) {
++			thread->error("Invalid FindStringRange occurrence");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++		IntRange range(0, 0);
++		if (!needle.empty() && index) {
++			uint32 offset = 0;
++			if (index < 0) {
++				while ((offset = text.find(needle, offset)) != Common::String::npos) {
++					index++;
++					offset += needle.size();
++				}
++				index++;
++			}
++			offset = 0;
++			while (index > 0 && (offset = text.find(needle, offset)) != Common::String::npos) {
++				if (--index == 0)
++					range = IntRange(offset + 1, offset + needle.size());
++				offset += needle.size();
++			}
++		}
++		result.setIntRange(range);
++	} else {
++		thread->error(Common::String::format("Unsupported named function or arguments: %s", name.c_str()));
++		return kMiniscriptInstructionOutcomeFailed;
++	}
++	arg(0) = result;
++	thread->popValues(_count - 1);
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
+ SIMiniscriptInstructionFactory *MiniscriptParser::resolveOpcode(uint16 opcode) {
+ 	switch (opcode) {
++	case 0x908:
++		return MiniscriptInstructionFactory<Redraw>::getInstance();
++	case 0x138:
++		return MiniscriptInstructionFactory<ArgumentSeparator>::getInstance();
++	case 1002:
++		return MiniscriptInstructionFactory<NamedFunction>::getInstance();
+ 	case 0x834:
+ 		return MiniscriptInstructionFactory<MiniscriptInstructions::Set>::getInstance();
+ 	case 0x898:
+@@ -546,6 +790,40 @@
+ 	return kMiniscriptInstructionOutcomeFailed;
+ }
+ 
++// Compound assignment copies the values of matching named fields in
++// source order. It does not replace either container or alias its members.
++static bool copyCompoundValue(Modifier *target, Modifier *source) {
++	if (target == source)
++		return true;
++
++	bool success = true;
++	for (const auto &field : source->getChildContainer()->getModifiers()) {
++		if (!field->isVariable() && !field->isCompoundVariable())
++			continue;
++
++		Modifier *dest = nullptr;
++		for (const auto &candidate : target->getChildContainer()->getModifiers()) {
++			if (caseInsensitiveEqual(field->getName(), candidate->getName())) {
++				dest = candidate.get();
++				break;
++			}
++		}
++		if (dest && dest->isCompoundVariable() && field->isCompoundVariable()) {
++			if (!copyCompoundValue(dest, field.get()))
++				success = false;
++		} else if (dest && dest->isVariable() && field->isVariable()) {
++			DynamicValue value;
++			static_cast<VariableModifier *>(field.get())->varGetValue(value);
++			// Use Set modifier semantics for object-reference storage.
++			if (!static_cast<VariableModifier *>(dest)->varSetValue(nullptr, value))
++				success = false;
++		} else {
++			success = false;
++		}
++	}
++	return success;
++}
++
+ MiniscriptInstructionOutcome Set::execute(MiniscriptThread *thread) const {
+ 	if (thread->getStackSize() != 2) {
+ 		// Sets are only allowed when they would empty the stack
+@@ -567,15 +845,20 @@
+ 			return outcome;
+ 		}
+ 	} else {
+-		VariableModifier *var = nullptr;
+-		if (target.value.getType() == DynamicValueTypes::kObject) {
+-			Common::SharedPtr<RuntimeObject> obj = target.value.getObject().object.lock();
+-			if (obj && obj->isModifier() && static_cast<const Modifier *>(obj.get())->isVariable())
+-				var = static_cast<VariableModifier *>(obj.get());
+-		}
+-
+-		if (var != nullptr) {
+-			(void)var->varSetValue(thread, srcValue.value);
++		Common::SharedPtr<RuntimeObject> obj;
++		if (target.value.getType() == DynamicValueTypes::kObject)
++			obj = target.value.getObject().object.lock();
++
++		Modifier *dest = obj && obj->isModifier() ? static_cast<Modifier *>(obj.get()) : nullptr;
++		if (dest && dest->isVariable()) {
++			(void)static_cast<VariableModifier *>(dest)->varSetValue(thread, srcValue.value);
++		} else if (dest && dest->isCompoundVariable() && srcValue.value.getType() == DynamicValueTypes::kObject) {
++			Common::SharedPtr<RuntimeObject> src = srcValue.value.getObject().object.lock();
++			Modifier *source = src && src->isModifier() ? static_cast<Modifier *>(src.get()) : nullptr;
++			if (!source || !source->isCompoundVariable() || !copyCompoundValue(dest, source)) {
++				thread->error("Failed to copy compound variable");
++				return kMiniscriptInstructionOutcomeFailed;
++			}
+ 		} else {
+ 			thread->error("Can't assign to rvalue");
+ 			return kMiniscriptInstructionOutcomeFailed;
+@@ -615,6 +898,10 @@
+ 		thread->popValues(2);
+ 		return kMiniscriptInstructionOutcomeContinue;
+ 	}
++
++	const GameQuirks &quirks = thread->getRuntime()->getHacks().game;
++	if (quirks.fixMessage)
++		quirks.fixMessage(thread->getModifier()->getStaticGUID(), obj->getStaticGUID(), _evt, payloadValue);
+ 
+ 	Common::SharedPtr<MessageProperties> msgProps(new MessageProperties(_evt, payloadValue, thread->getModifier()->getSelfReference()));
+ 	Common::SharedPtr<MessageDispatch> dispatch;
+@@ -629,6 +916,15 @@
+ 
+ 	thread->popValues(2);
+ 
++	const uint32 extra = quirks.extraMessage && obj->isStructural() ?
++			quirks.extraMessage(thread->getModifier()->getStaticGUID(), obj->getStaticGUID(), _evt,
++					thread->getRuntime()->getActiveMainScene().get()) : 0;
++	if (extra) {
++		Common::SharedPtr<MessageProperties> enable(new MessageProperties(Event(EventIDs::kAuthorMessage, extra),
++				DynamicValue(), thread->getModifier()->getSelfReference()));
++		thread->getRuntime()->queueMessage(Common::SharedPtr<MessageDispatch>(new MessageDispatch(
++				enable, static_cast<Structural *>(obj.get()), true, true, true)));
++	}
+ 	if (_messageFlags.immediate) {
+ 		thread->getRuntime()->sendMessageOnVThread(dispatch);
+ 		return kMiniscriptInstructionOutcomeYieldToVThread;
+@@ -703,6 +999,30 @@
+ 			return kMiniscriptInstructionOutcomeFailed;
+ 		}
+ 
++		// Windows BASIC 2.0 keeps integer pairs integral for +, -, *,
++		// div and mod. Only div rounds each operand before dividing.
++		const Project *project = thread->getRuntime()->getProject();
++		const bool integers = lsDest.getType() == DynamicValueTypes::kInteger && rs.getType() == DynamicValueTypes::kInteger;
++		if ((integers || roundsOperands()) && project->getPlatform() == kProjectPlatformWindows &&
++				project->getRuntimeVersion() >= kRuntimeVersion200) {
++			if (!integers) {
++				leftVal = floor(leftVal + 0.5);
++				rightVal = floor(rightVal + 0.5);
++				// Reject non-finite or out-of-range results before casting.
++				if (!(leftVal >= -2147483648.0 && leftVal <= 2147483647.0 &&
++						rightVal >= -2147483648.0 && rightVal <= 2147483647.0)) {
++					thread->error("Arithmetic error: Integer division operand out of range");
++					return kMiniscriptInstructionOutcomeFailed;
++				}
++			}
++			int32 integerResult;
++			if (tryIntegerOp(integerResult, static_cast<int32>(leftVal), static_cast<int32>(rightVal))) {
++				lsDest.setInt(integerResult);
++				thread->popValues(1);
++				return kMiniscriptInstructionOutcomeContinue;
++			}
++		}
++
+ 		double result = 0.0;
+ 		outcome = arithExecute(thread, result, leftVal, rightVal);
+ 		if (outcome != kMiniscriptInstructionOutcomeContinue)
+@@ -716,14 +1036,29 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++bool Add::tryIntegerOp(int32 &result, int32 left, int32 right) const {
++	result = static_cast<int32>(static_cast<uint32>(left) + static_cast<uint32>(right));
++	return true;
++}
++
+ MiniscriptInstructionOutcome Add::arithExecute(MiniscriptThread *thread, double &result, double left, double right) const {
+ 	result = left + right;
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++bool Sub::tryIntegerOp(int32 &result, int32 left, int32 right) const {
++	result = static_cast<int32>(static_cast<uint32>(left) - static_cast<uint32>(right));
++	return true;
++}
++
+ MiniscriptInstructionOutcome Sub::arithExecute(MiniscriptThread *thread, double &result, double left, double right) const {
+ 	result = left - right;
+ 	return kMiniscriptInstructionOutcomeContinue;
++}
++
++bool Mul::tryIntegerOp(int32 &result, int32 left, int32 right) const {
++	result = static_cast<int32>(static_cast<uint32>(left) * static_cast<uint32>(right));
++	return true;
+ }
+ 
+ MiniscriptInstructionOutcome Mul::arithExecute(MiniscriptThread *thread, double &result, double left, double right) const {
+@@ -749,6 +1084,13 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++bool DivInt::tryIntegerOp(int32 &result, int32 left, int32 right) const {
++	if (right == 0)
++		return false; // Use the regular arithmetic error path.
++	result = static_cast<int32>(static_cast<int64>(left) / right);
++	return true;
++}
++
+ MiniscriptInstructionOutcome DivInt::arithExecute(MiniscriptThread *thread, double &result, double left, double right) const {
+ 	if (right == 0.0) {
+ 		thread->error("Arithmetic error: Integer division by zero");
+@@ -758,10 +1100,29 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++bool Modulo::tryIntegerOp(int32 &result, int32 left, int32 right) const {
++	if (right == 0)
++		return false; // Use the regular arithmetic error path.
++	result = static_cast<int32>(static_cast<int64>(left) % right);
++	return true;
++}
++
+ MiniscriptInstructionOutcome Modulo::arithExecute(MiniscriptThread *thread, double &result, double left, double right) const {
+ 	if (right == 0.0) {
+ 		thread->error("Arithmetic error: Modulo division by zero");
+ 		return kMiniscriptInstructionOutcomeFailed;
++	}
++
++	// BASIC 2.0 stores a double quotient, floors it, then subtracts
++	// the product at extended precision. Near a multiple this differs
++	// from adjusting the sign of fmod (e.g. 1 mod 0.1).
++	const Project *project = thread->getRuntime()->getProject();
++	if (project->getPlatform() == kProjectPlatformWindows && project->getRuntimeVersion() >= kRuntimeVersion200) {
++		const double quotient = floor(left / right);
++		if (isfinite(quotient)) {
++			result = fma(-quotient, right, left);
++			return kMiniscriptInstructionOutcomeContinue;
++		}
+ 	}
+ 
+ 	// fmod keeps the sign from the left operand, but mTropolis modulo keeps the
+@@ -779,6 +1140,23 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++// Object reference variables retain their identity for attribute access.
++// Equality compares the referenced object, including an empty reference.
++static void resolveComparisonOperand(MiniscriptThread *thread, DynamicValue &value) {
++	if (value.getType() != DynamicValueTypes::kObject)
++		return;
++	Common::SharedPtr<RuntimeObject> obj = value.getObject().object.lock();
++	if (obj && obj->isModifier() && static_cast<Modifier *>(obj.get())->isVariable()) {
++		DynamicValue target;
++		if (obj->readAttribute(thread, target, "object"))
++			value = target;
++	}
++
++	// Empty object results compare equal to null, but retain their type on assignment.
++	if (value.getType() == DynamicValueTypes::kObject && value.getObject().object.expired())
++		value.clear();
++}
++
+ MiniscriptInstructionOutcome UnorderedCompareInstruction::execute(MiniscriptThread *thread) const {
+ 	if (thread->getStackSize() < 2) {
+ 		thread->error("Stack underflow");
+@@ -795,6 +1173,9 @@
+ 
+ 	DynamicValue &rs = thread->getStackValueFromTop(0).value;
+ 	DynamicValue &lsDest = thread->getStackValueFromTop(1).value;
++
++	resolveComparisonOperand(thread, lsDest);
++	resolveComparisonOperand(thread, rs);
+ 
+ 	bool isEqual = false;
+ 	bool isUndefined = false;
+@@ -1016,6 +1397,9 @@
+ 		return kMiniscriptInstructionOutcomeFailed;
+ 	}
+ 
++	const GameQuirks &game = thread->getRuntime()->getHacks().game;
++	if (game.adjustComparison)
++		game.adjustComparison(thread, this, leftValue, rightValue);
+ 	lsDest.setBool(this->compareFloat(leftValue, rightValue));
+ 	thread->popValues(1);
+ 
+@@ -1374,6 +1758,33 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
++MiniscriptInstructionOutcome VectorCreate::execute(MiniscriptThread *thread) const {
++	if (thread->getStackSize() < 2) {
++		thread->error("Stack underflow");
++		return kMiniscriptInstructionOutcomeFailed;
++	}
++
++	double args[2];
++	for (uint i = 0; i < 2; ++i) {
++		MiniscriptInstructionOutcome outcome = thread->dereferenceRValue(i);
++		if (outcome != kMiniscriptInstructionOutcomeContinue)
++			return outcome;
++		const DynamicValue &v = thread->getStackValueFromTop(i).value;
++		if (v.getType() == DynamicValueTypes::kFloat)
++			args[i] = v.getFloat();
++		else if (v.getType() == DynamicValueTypes::kInteger)
++			args[i] = v.getInt();
++		else {
++			thread->error("Expected numeric angle and magnitude");
++			return kMiniscriptInstructionOutcomeFailed;
++		}
++	}
++
++	thread->getStackValueFromTop(1).value.setVector(AngleMagVector::createDegrees(args[1], args[0]));
++	thread->popValues(1);
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
+ MiniscriptInstructionOutcome RangeCreate::execute(MiniscriptThread *thread) const {
+ 	if (thread->getStackSize() < 2) {
+ 		thread->error("Stack underflow");
+@@ -1461,7 +1872,9 @@
+ 		const MiniscriptStackValue &indexSlot = thread->getStackValueFromTop(0);
+ 		MiniscriptStackValue &indexableValueSlot = thread->getStackValueFromTop(1);
+ 
+-		if (_isLValue) {
++		// A chained write through .object can carry the lvalue flag on
++		// the parent alone. A write proxy cannot serve as an rvalue.
++		if (_isLValue || indexableValueSlot.value.getType() == DynamicValueTypes::kWriteProxy) {
+ 			if (indexableValueSlot.value.getType() == DynamicValueTypes::kObject) {
+ 				Common::SharedPtr<RuntimeObject> obj = indexableValueSlot.value.getObject().object.lock();
+ 				if (!obj) {
+@@ -1545,9 +1958,9 @@
+ MiniscriptInstructionOutcome GetChild::readRValueAttrib(MiniscriptThread *thread, DynamicValue &valueSrcDest, const Common::String &attrib) const {
+ 	switch (valueSrcDest.getType()) {
+ 	case DynamicValueTypes::kPoint:
+-		if (attrib == "x")
++		if (isPointXAttribute(attrib))
+ 			valueSrcDest.setInt(valueSrcDest.getPoint().x);
+-		else if (attrib == "y")
++		else if (isPointYAttribute(attrib))
+ 			valueSrcDest.setInt(valueSrcDest.getPoint().y);
+ 		else {
+ 			thread->error("Point has no attribute '" + attrib + "'");
+@@ -1581,6 +1994,15 @@
+ 				thread->error("Unable to read object attribute '" + attrib + "' from invalid object");
+ 				return kMiniscriptInstructionOutcomeFailed;
+ 			} else if (!obj->readAttribute(thread, valueSrcDest, attrib)) {
++				// Windows BASIC reads a variable's value for .object. Keep the
++				// specialized getters above for references and plug-in variables.
++				if (attrib == "object" && obj->isModifier() && static_cast<Modifier *>(obj.get())->isVariable()) {
++					const Project *project = thread->getRuntime()->getProject();
++					if (project->getPlatform() == kProjectPlatformWindows && project->getRuntimeVersion() < kRuntimeVersion200) {
++						static_cast<VariableModifier *>(obj.get())->varGetValue(valueSrcDest);
++						return kMiniscriptInstructionOutcomeContinue;
++					}
++				}
+ 				thread->error("Unable to read object attribute '" + attrib + "'");
+ 				return kMiniscriptInstructionOutcomeFailed;
+ 			}
+@@ -1594,6 +2016,18 @@
+ 				return kMiniscriptInstructionOutcomeFailed;
+ 			}
+ 		} break;
++	case DynamicValueTypes::kString: {
++			// v2 projects can inspect element.asset.name. Our elements return
++			// the asset name itself, so resolve only registered project assets.
++			const Project *project = thread->getRuntime()->getProject();
++			uint32 id;
++			if (attrib == "name" && project && project->getRuntimeVersion() >= kRuntimeVersion200 &&
++					project->getAssetIDByName(valueSrcDest.getString(), id)) {
++				valueSrcDest.setString(project->getAssetNameByID(id));
++				break;
++			}
++		}
++		// fall through
+ 	default:
+ 		thread->error("Unable to read attribute '" + attrib + "' from rvalue");
+ 		return kMiniscriptInstructionOutcomeFailed;
+@@ -1648,6 +2082,12 @@
+ 	case DataType::kDataTypeBool:
+ 		new (static_cast<bool *>(&_value.b)) bool(*static_cast<const bool *>(value));
+ 		break;
++	case DataType::kDataTypePoint:
++		new (&_value.point) Common::Point(*static_cast<const Common::Point *>(value));
++		break;
++	case DataType::kDataTypeRect:
++		new (&_value.rect) Common::Rect(*static_cast<const Common::Rect *>(value));
++		break;
+ 	case DataType::kDataTypeDouble:
+ 		new (static_cast<double *>(&_value.f)) double(*static_cast<const double *>(value));
+ 		break;
+@@ -1741,6 +2181,12 @@
+ 	case DataType::kDataTypeNull:
+ 		value.clear();
+ 		break;
++	case DataType::kDataTypePoint:
++		value.setPoint(_value.point);
++		break;
++	case DataType::kDataTypeRect:
++		value.setRect(_value.rect);
++		break;
+ 	case DataType::kDataTypeDouble:
+ 		value.setFloat(_value.f);
+ 		break;
+@@ -1748,7 +2194,7 @@
+ 		value.setBool(_value.b);
+ 		break;
+ 	case DataType::kDataTypeLocalRef:
+-		value.setObject(ObjectReference(thread->getRefs()->getRefByIndex(_value.ref)));
++		value.setObject(ObjectReference(thread->getRefs()->getRefByIndex(_value.ref, thread)));
+ 		break;
+ 	case DataType::kDataTypeGlobalRef:
+ 		value.setObject(ObjectReference(thread->getRefs()->getGlobalRefByIndex(_value.ref)));
+@@ -1786,14 +2232,21 @@
+ 	case kGlobalRefModifier:
+ 		value.setObject(thread->getModifier()->getSelfReference());
+ 		break;
+-	case kGlobalRefIncomingData:
+-		if (_isLValue) {
++	case kGlobalRefIncomingData: {
++		const DynamicValue &incoming = thread->getMessageProperties()->getValue();
++		// BASIC pushes either reference tag as the same script object.
++		// An assignment to an incoming variable writes its value. Sending
++		// the object again from a script produces tag 0x19.
++		if (incoming.getType() == DynamicValueTypes::kObject && thread->getRuntime()->getProject()->getPlatform() == kProjectPlatformWindows)
++			value.setObject(incoming.getObject().object);
++		else if (_isLValue) {
+ 			DynamicValueWriteProxy proxy;
+ 			thread->createWriteIncomingDataProxy(proxy);
+ 			value.setWriteProxy(proxy);
+ 		} else
+-			value = thread->getMessageProperties()->getValue();
+-		break;
++			value = incoming;
++		break;
++	}
+ 	case kGlobalRefSource:
+ 		value.setObject(ObjectReference(thread->getMessageProperties()->getSource()));
+ 		break;
+@@ -1878,7 +2331,7 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
+-Jump::Jump(uint32 instrOffset, bool isConditional) : _instrOffset(instrOffset), _isConditional(isConditional) {
++Jump::Jump(int32 instrOffset, bool isConditional) : _instrOffset(instrOffset), _isConditional(isConditional) {
+ }
+ 
+ MiniscriptInstructionOutcome Jump::execute(MiniscriptThread *thread) const {
+@@ -1990,17 +2443,33 @@
+ 	return kMiniscriptInstructionOutcomeContinue;
+ }
+ 
+-void MiniscriptThread::jumpOffset(size_t offset) {
+-	if (offset == 0) {
++void MiniscriptThread::jumpOffset(int32 offset) {
++	// Branches are relative to the jump itself. The one-past-end target exits.
++	const int64 target = static_cast<int64>(_currentInstruction) - 1 + offset;
++	if (!offset || target < 0 || target > static_cast<int64>(_program->getInstructions().size())) {
+ 		this->error("Invalid jump offset");
+ 		_failed = true;
+ 		return;
+ 	}
+ 
+-	_currentInstruction += offset - 1;
++	// A malformed loop must not monopolize the interpreter indefinitely.
++	if (offset < 0 && ++_backwardJumps > 1000000) {
++		this->error("Miniscript loop limit exceeded");
++		_failed = true;
++		return;
++	}
++	_currentInstruction = static_cast<size_t>(target);
+ }
+ 
+ bool MiniscriptThread::evaluateTruthOfResult(bool &isTrue) {
++	// If Messenger only sends after a successful evaluation. A failed
++	// property read can leave its receiver as the sole stack value.
++	// Do not test that object or abort the rest of the message dispatch.
++	if (_failed) {
++		isTrue = false;
++		return true;
++	}
++
+ 	if (_stack.size() != 1) {
+ 		this->error("Miniscript program didn't return a result");
+ 		return false;
+@@ -2033,13 +2502,23 @@
+ }
+ 
+ MiniscriptInstructionOutcome MiniscriptThread::IncomingDataWriteInterface::refAttrib(MiniscriptThread *thread, DynamicValueWriteProxy &proxy, void *objectRef, uintptr ptrOrOffset, const Common::String &attrib) {
+-	// TODO: Generic refAttrib for dynamic values
+-	return kMiniscriptInstructionOutcomeFailed;
++	const DynamicValue &value = thread->_msgProps->getValue();
++	if (value.getType() != DynamicValueTypes::kObject)
++		return kMiniscriptInstructionOutcomeFailed;
++	Common::SharedPtr<RuntimeObject> target = value.getObject().object.lock();
++	if (!target)
++		return kMiniscriptInstructionOutcomeFailed;
++	return target->writeRefAttribute(thread, proxy, attrib);
+ }
+ 
+ MiniscriptInstructionOutcome MiniscriptThread::IncomingDataWriteInterface::refAttribIndexed(MiniscriptThread *thread, DynamicValueWriteProxy &proxy, void *objectRef, uintptr ptrOrOffset, const Common::String &attrib, const DynamicValue &index) {
+-	// TODO: Generic refAttribIndexed for dynamic values
+-	return kMiniscriptInstructionOutcomeFailed;
++	const DynamicValue &value = thread->_msgProps->getValue();
++	if (value.getType() != DynamicValueTypes::kObject)
++		return kMiniscriptInstructionOutcomeFailed;
++	Common::SharedPtr<RuntimeObject> target = value.getObject().object.lock();
++	if (!target)
++		return kMiniscriptInstructionOutcomeFailed;
++	return target->writeRefAttributeIndexed(thread, proxy, attrib, index);
+ }
+ 
+ CORO_BEGIN_DEFINITION(MiniscriptThread::ResumeThreadCoroutine)
+--- a/engines/mtropolis/miniscript.h
++++ b/engines/mtropolis/miniscript.h
+@@ -69,7 +69,7 @@
+ 	void linkInternalReferences(ObjectLinkingScope *scope);
+ 	void visitInternalReferences(IStructuralReferenceVisitor *visitor);
+ 
+-	Common::WeakPtr<RuntimeObject> getRefByIndex(uint index) const;
++	Common::WeakPtr<RuntimeObject> getRefByIndex(uint index, MiniscriptThread *thread);
+ 	Common::WeakPtr<RuntimeObject> getGlobalRefByIndex(uint index) const;
+ 
+ private:
+@@ -142,21 +142,26 @@
+ 		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
+ 
+ 	protected:
++		virtual bool roundsOperands() const { return false; }
++		virtual bool tryIntegerOp(int32 &result, int32 left, int32 right) const { return false; }
+ 		virtual MiniscriptInstructionOutcome arithExecute(MiniscriptThread *thread, double &result, double left, double right) const = 0;
+ 	};
+ 
+ 	class Add : public BinaryArithInstruction {
+ 	private:
++		bool tryIntegerOp(int32 &result, int32 left, int32 right) const override;
+ 		MiniscriptInstructionOutcome arithExecute(MiniscriptThread *thread, double &result, double left, double right) const override;
+ 	};
+ 
+ 	class Sub : public BinaryArithInstruction {
+ 	private:
++		bool tryIntegerOp(int32 &result, int32 left, int32 right) const override;
+ 		MiniscriptInstructionOutcome arithExecute(MiniscriptThread *thread, double &result, double left, double right) const override;
+ 	};
+ 
+ 	class Mul : public BinaryArithInstruction {
+ 	private:
++		bool tryIntegerOp(int32 &result, int32 left, int32 right) const override;
+ 		MiniscriptInstructionOutcome arithExecute(MiniscriptThread *thread, double &result, double left, double right) const override;
+ 	};
+ 
+@@ -172,11 +177,14 @@
+ 
+ 	class DivInt : public BinaryArithInstruction {
+ 	private:
++		bool roundsOperands() const override { return true; }
++		bool tryIntegerOp(int32 &result, int32 left, int32 right) const override;
+ 		MiniscriptInstructionOutcome arithExecute(MiniscriptThread *thread, double &result, double left, double right) const override;
+ 	};
+ 
+ 	class Modulo : public BinaryArithInstruction {
+ 	private:
++		bool tryIntegerOp(int32 &result, int32 left, int32 right) const override;
+ 		MiniscriptInstructionOutcome arithExecute(MiniscriptThread *thread, double &result, double left, double right) const override;
+ 	};
+ 
+@@ -301,7 +309,9 @@
+ 		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
+ 	};
+ 
+-	class VectorCreate : public UnimplementedInstruction {
++	class VectorCreate : public MiniscriptInstruction {
++	public:
++		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
+ 	};
+ 
+ 	class GetChild : public MiniscriptInstruction {
+@@ -333,6 +343,8 @@
+ 		enum DataType {
+ 			kDataTypeNull,
+ 			kDataTypeDouble,
++			kDataTypePoint,
++			kDataTypeRect,
+ 			kDataTypeBool,
+ 			kDataTypeLocalRef,
+ 			kDataTypeGlobalRef,
+@@ -357,6 +369,8 @@
+ 			double f;
+ 			uint32 ref;
+ 			Label lbl;
++			Common::Point point;
++			Common::Rect rect;
+ 		};
+ 
+ 		DataType _dataType;
+@@ -403,12 +417,12 @@
+ 
+ 	class Jump : public MiniscriptInstruction {
+ 	public:
+-		Jump(uint32 instrOffset, bool isConditional);
+-
+-	private:
+-		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
+-
+-		uint32 _instrOffset;
++		Jump(int32 instrOffset, bool isConditional);
++
++	private:
++		MiniscriptInstructionOutcome execute(MiniscriptThread *thread) const override;
++
++		int32 _instrOffset;
+ 		bool _isConditional;
+ 	};
+ } // End of namespace MiniscriptInstructions
+@@ -436,7 +450,7 @@
+ 	MiniscriptStackValue &getStackValueFromTop(size_t offset);
+ 	MiniscriptInstructionOutcome dereferenceRValue(size_t offset);
+ 
+-	void jumpOffset(size_t offset);
++	void jumpOffset(int32 offset);
+ 
+ 	bool evaluateTruthOfResult(bool &isTrue);
+ 
+@@ -471,6 +485,7 @@
+ 	Common::Array<MiniscriptStackValue> _stack;
+ 
+ 	size_t _currentInstruction;
++	uint32 _backwardJumps = 0;
+ 	bool _failed;
+ };
+ 

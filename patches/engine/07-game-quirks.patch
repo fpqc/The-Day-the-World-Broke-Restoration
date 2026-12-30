@@ -1,0 +1,280 @@
+--- a/engines/mtropolis/hacks.cpp
++++ b/engines/mtropolis/hacks.cpp
+@@ -30,6 +30,7 @@
+ #include "mtropolis/elements.h"
+ #include "mtropolis/hacks.h"
+ #include "mtropolis/runtime.h"
++#include "mtropolis/miniscript.h"
+ #include "mtropolis/modifiers.h"
+ #include "mtropolis/saveload.h"
+ 
+@@ -75,7 +76,200 @@
+ 	saveLoadMechanismHooks.push_back(hooks);
+ }
+ 
++bool GameQuirks::isFactorySave(uint32 guid) const {
++	return nativeStartupFiles && guid == 0x19fbbe;
++}
++
+ namespace HackSuites {
++
++void addFairyTaleQuirks(const MTropolisGameDescription &desc, Hacks &hacks) {
++	// The journal requests Courier New for its fixed-width entries.
++	hacks.game.useMonoStrikes = true;
++	// Set Builder requests chesttap, but the host animation calls it cheattap.
++	hacks.game.rangeAlias = [](uint32 guid, const Common::String &name) -> const char * {
++		if (guid == 0x43e6f && name.equalsIgnoreCase("chesttap"))
++			return "cheattap";
++
++		// Painting has a different host typo and three buttons labeled enable.
++		if (guid == 0x37d22 && name.equalsIgnoreCase("handflick"))
++			return "handfick";
++		if ((guid == 0x36fd9 || guid == 0x37903 || guid == 0x38f74) && name.equalsIgnoreCase("enabled"))
++			return "enable";
++		return nullptr;
++	};
++}
++
++void addWorldBrokeQuirks(const MTropolisGameDescription &desc, Hacks &hacks) {
++	GameQuirks &q = hacks.game;
++	q.linearPresentation = true;
++	// MN15 exits with the kit disabled even though the other controls
++	// are enabled. Keep the shared-scene assignment in this script intact.
++	q.clearBoolean = [](uint32 sender, uint32 variable, const Event &evt) {
++		return sender == 0x10c09d && variable == 0x12e8b7 && evt.eventType == EventIDs::kAtLastCel && evt.eventInfo == 0;
++	};
++	// VPVC01 ends in PodRoom. Its placeholder isn't an asset name.
++	q.fixMessage = [](uint32 sender, uint32 target, const Event &evt, DynamicValue &payload) {
++		if (sender == 0x10cbc9 && target == 0xd84434 && evt.eventType == EventIDs::kAuthorMessage &&
++				evt.eventInfo == 488 && payload.getType() == DynamicValueTypes::kString && payload.getString() == "ambient")
++			payload.setString("Pod Room Amb Final.aiff");
++	};
++	// BM03WWPush returns without re-enabling the room controls.
++	q.extraMessage = [](uint32 sender, uint32 target, const Event &evt, const Structural *scene) -> uint32 {
++		if (sender == 0xdbf01a && target == 0xeebdf && evt.eventType == EventIDs::kAuthorMessage &&
++				evt.eventInfo == 113 && scene && scene->getStaticGUID() == 0xdbd7d6)
++			return 340;
++		return 0;
++	};
++}
++
++static void addNotebookQuirks(GameQuirks &q) {
++	q.nativeStartupFiles = true;
++	q.useMonoStrikes = true;
++	// All three notebooks persist 40 occupancy flags. Album's nominal limit
++	// is 51. The search stops *before* testing the slot equal to the limit.
++	q.adjustComparison = [](MiniscriptThread *thread, const MiniscriptInstruction *instruction, double &left, double &right) {
++		if (right != 40 && right != 51)
++			return;
++
++		// Match the compiled instruction itself. Other comparisons in the
++		// same script can also see 40, e.g. arithmetic on a list count.
++		const auto &code = thread->getProgram()->getInstructions();
++		const auto at = [&](size_t index) { return index < code.size() && code[index] == instruction; };
++		const uint32 script = thread->getModifier()->getStaticGUID();
++		if (script == 0x105a87 && at(7)) {
++			right = 41;
++		} else if ((script == 0x10b190 || script == 0x109ab1) && at(2)) {
++			right = 40;
++		} else {
++			// Only the <= and > tests of nbre_max_photo belong to the shutter.
++			// Album also has an earlier variant with just the <= test.
++			const Common::String &project = thread->getRuntime()->getProject()->getName();
++			bool shutter = false;
++			if (project == "album41") {
++				shutter = (script == 0x132061 && at(20)) ||
++					(script == 0xcd28e && (at(22) || at(58))) ||
++					((script == 0x18b7d5 || script == 0x2c5de) && (at(26) || at(62)));
++			} else if (project == "voyage") {
++				shutter = (at(22) || at(58)) && (script == 0x1bb184 || script == 0x106ae ||
++					script == 0x2c5de || script == 0x5264d || script == 0x18417 || script == 0xa0a62);
++			} else if (project == "ile_myst") {
++				shutter = (at(22) || at(58)) && (script == 0x15f16 || script == 0x888536 ||
++					script == 0x106ae || script == 0x2c5de);
++			}
++			if (!shutter)
++				return;
++
++			// Select the shutter's own full warning. The name list can have holes.
++			const Common::SharedPtr<Structural> &shared = thread->getRuntime()->getActiveSharedScene();
++			if (!shared)
++				return;
++			for (const auto &record : shared->getModifiers()) {
++				if (!record || record->getStaticGUID() != 0x1a18f4)
++					continue;
++				for (int i = 1; i <= 40; ++i) {
++					DynamicValue index, used;
++					index.setInt(i);
++					if (!record->readAttributeIndexed(thread, used, "occupe", index) || used.getType() != DynamicValueTypes::kBoolean)
++						return;
++					if (!used.getBool()) {
++						left = 0;
++						return;
++					}
++				}
++				left = right + 1;
++				return;
++			}
++		}
++	};
++}
++
++void addMagicalAlbumQuirks(const MTropolisGameDescription &desc, Hacks &hacks) {
++	GameQuirks &q = hacks.game;
++	q.expectedProject = "album41";
++	// Factory belt restore lost the x field name. Both manual turn
++	// scripts (0xfb5a8 and 0x69fe9) set x at the corresponding sites.
++	q.restoreMissingPointX = [](MiniscriptThread *thread) {
++		if (!thread->getModifier() || thread->getModifier()->getStaticGUID() != 0x19efe3)
++			return false;
++		const auto &fields = thread->getProgram()->getAttributes();
++		return fields.size() == 4 && fields[0].name == "etat" && fields[1].name == "debug" &&
++				fields[2].name.empty() && fields[3].name == "y";
++	};
++	addNotebookQuirks(q);
++}
++
++void addFabulousVoyageQuirks(const MTropolisGameDescription &desc, Hacks &hacks) {
++	GameQuirks &q = hacks.game;
++	q.expectedProject = "voyage";
++	addNotebookQuirks(q);
++	// These two ISO directory entries differ from the authored filenames.
++	q.startupFileAlias = [](const Common::String &name) -> const char * {
++		if (name.equalsIgnoreCase("liste_pages"))
++			return "LISTE_PA.GES";
++		if (name.equalsIgnoreCase("textes_labo.dat"))
++			return "TEXTESLA.DAT";
++		return nullptr;
++	};
++}
++
++// The page can remove entries from l_plat_pos while reset_pos_plat is
++// walking it. Older notebooks can consequently retain individual y,x
++// pairs. Only recognize the reversed factory positions of fixed props.
++class IslandFixedPropHooks : public StructuralHooks {
++public:
++	IslandFixedPropHooks(int16 x, int16 y) : _position(x, y) {}
++
++	void onSetPosition(Runtime *runtime, Structural *, const Common::Point &, Common::Point &pt) override {
++		// The project guard can revoke the title policy after hook registration.
++		if (runtime->getHacks().game.expectedProject && pt.x == _position.y && pt.y == _position.x)
++			pt = _position;
++	}
++
++private:
++	const Common::Point _position;
++};
++
++// The margin restore record carries the photo index but omits the weight
++// requested by duplique_photo. Read the same saved list as the page loader.
++static bool readIslandPhotoWeight(MiniscriptThread *thread, Modifier &record, const Common::String &name, DynamicValue &result) {
++	if (record.getStaticGUID() != 0x1a4875 || name != "poids")
++		return false;
++
++	const Common::SharedPtr<Structural> &shared = thread->getRuntime()->getActiveSharedScene();
++	DynamicValue index;
++	if (!shared || !record.readAttribute(thread, index, "indice"))
++		return false;
++
++	for (const auto &modifier : shared->getModifiers()) {
++		if (modifier && modifier->getStaticGUID() == 0x1a18f4)
++			return modifier->readAttributeIndexed(thread, result, name, index.dereference());
++	}
++	return false;
++}
++
++void addMysteriousIslandQuirks(const MTropolisGameDescription &desc, Hacks &hacks) {
++	GameQuirks &q = hacks.game;
++	q.expectedProject = "ile_myst";
++	// Gallery D lacks both loop terminators found in Gallery C. The shared
++	// save waits for the photo and object lists even when both are empty.
++	q.extraMessage = [](uint32 sender, uint32 target, const Event &evt, const Structural *scene) -> uint32 {
++		if (target != 0xa4653 || !scene || scene->getStaticGUID() != target || evt.eventType != EventIDs::kAuthorMessage)
++			return 0;
++		if (sender == 0x165dd4 && evt.eventInfo == 65)
++			return 255;
++		if (sender == 0x15fc7c && evt.eventInfo == 58)
++			return 254;
++		return 0;
++	};
++	// Cabin photo_a_afficher.Poids is a point, but afficher copies an integer weight into it.
++	q.integerPointVariable = 0x1658b3;
++	q.readMissingField = readIslandPhotoWeight;
++	hacks.addStructuralHooks(0x118997, Common::SharedPtr<StructuralHooks>(new IslandFixedPropHooks(114, 308))); // Shell B
++	hacks.addStructuralHooks(0x5f8cf, Common::SharedPtr<StructuralHooks>(new IslandFixedPropHooks(343, 48))); // Volcano note
++	hacks.addStructuralHooks(0x11178d, Common::SharedPtr<StructuralHooks>(new IslandFixedPropHooks(96, 157))); // Left hatch
++	addNotebookQuirks(q);
++}
++
+ 
+ class ObsidianCorruptedAirTowerTransitionFix : public AssetHooks {
+ public:
+--- a/engines/mtropolis/hacks.h
++++ b/engines/mtropolis/hacks.h
+@@ -23,6 +23,7 @@
+ #define MTROPOLIS_HACKS_H
+ 
+ #include "common/rect.h"
++#include "common/str.h"
+ #include "common/ptr.h"
+ #include "common/hashmap.h"
+ 
+@@ -36,6 +37,37 @@
+ class SaveLoadMechanismHooks;
+ struct IAutoSaveProvider;
+ struct MTropolisGameDescription;
++
++class MiniscriptInstruction;
++class MiniscriptThread;
++class RuntimeObject;
++class Structural;
++class Project;
++class Modifier;
++struct DynamicValue;
++struct Event;
++
++// Installed per player. Do not infer the title from a script or element GUID.
++struct GameQuirks {
++	const char *expectedProject = nullptr;
++	bool nativeStartupFiles = false;
++	const char *(*startupFileAlias)(const Common::String &) = nullptr;
++	bool useMonoStrikes = false;
++
++	bool linearPresentation = false;
++	const char *(*rangeAlias)(uint32, const Common::String &) = nullptr;
++	uint32 integerPointVariable = 0;
++	bool (*restoreMissingPointX)(MiniscriptThread *) = nullptr;
++
++	bool (*readMissingField)(MiniscriptThread *, Modifier &, const Common::String &, DynamicValue &) = nullptr;
++	bool (*clearBoolean)(uint32 sender, uint32 variable, const Event &evt) = nullptr;
++
++	void (*fixMessage)(uint32 sender, uint32 target, const Event &, DynamicValue &) = nullptr;
++	void (*adjustComparison)(MiniscriptThread *, const MiniscriptInstruction *, double &, double &) = nullptr;
++	uint32 (*extraMessage)(uint32 sender, uint32 target, const Event &, const Structural *) = nullptr;
++
++	bool isFactorySave(uint32 guid) const;
++};
+ 
+ struct Hacks {
+ 	Hacks();
+@@ -61,6 +93,7 @@
+ 	uint midiVolumeScale;	// 256 = 1.0
+ 
+ 	uint32 minTransitionDuration;
++	GameQuirks game;
+ 
+ 	Common::Point reportDisplaySize;	// If X or Y is non-zero, report this as the display size
+ 	Common::Point mainWindowOffset;		// Coordinate offset of the main window
+@@ -76,6 +109,12 @@
+ 
+ namespace HackSuites {
+ 
++void addFairyTaleQuirks(const MTropolisGameDescription &desc, Hacks &hacks);
++void addWorldBrokeQuirks(const MTropolisGameDescription &desc, Hacks &hacks);
++void addMagicalAlbumQuirks(const MTropolisGameDescription &desc, Hacks &hacks);
++void addFabulousVoyageQuirks(const MTropolisGameDescription &desc, Hacks &hacks);
++void addMysteriousIslandQuirks(const MTropolisGameDescription &desc, Hacks &hacks);
++
+ void addObsidianQuirks(const MTropolisGameDescription &desc, Hacks &hacks);
+ void addObsidianBugFixes(const MTropolisGameDescription &desc, Hacks &hacks);
+ void addObsidianAutoSaves(const MTropolisGameDescription &desc, Hacks &hacks, IAutoSaveProvider *autoSaveProvider);

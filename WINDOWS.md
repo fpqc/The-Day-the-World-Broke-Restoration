@@ -1,4 +1,4 @@
-# The Day the World Broke • Windows x64 preview
+# The Day the World Broke ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¢ Windows x64 preview
 
 **Double-click Play.cmd** in the installed player folder. This is a portable, unofficial ScummVM build for 64-bit Windows 10/11. It includes its application DLLs. WSL, PCem, Python and MSYS2 are unnecessary to play. Use a writable folder outside Program Files. Keep the launcher, executable and DLLs together.
 
@@ -16,7 +16,7 @@ When overwriting a save, enter a **different, nonempty name** and press Enter. R
 
 Windows PowerShell 5.1 or PowerShell 7 works for installation. If Windows marks a downloaded script as blocked, review its contents and verify the ZIP against SHA256SUMS before using the file's Properties dialog to unblock it. Leave your system execution policy unchanged.
 
-In this source revision Install.ps1 verifies the five files and copies them byte for byte. The engine handles the Manny MN15 exit in memory. The installer also accepts the previous experimental MPX hash without rewriting it. Use original media for regression tests. Allow about 700 MB for this copy. If installation fails, the source remains untouched. An incomplete install-* folder can be discarded after checking the error. Rerunning the installer with the original source also adds missing cursor files to a previous three-file game folder. Existing saves are preserved.
+In Windows preview 0.3.0, Install.ps1 verifies the five files and copies them byte for byte. The engine handles the Manny MN15 exit in memory. The installer also accepts the previous experimental MPX hash without rewriting it. Use original media for regression tests. Allow about 700 MB for this copy. If installation fails, the source remains untouched. An incomplete install-* folder can be discarded after checking the error. Rerunning the installer with the original source also adds missing cursor files to a previous three-file game folder. Existing saves are preserved.
 
 For the Zomb's Lair layout, the project checkout or source kit provides tools\extract.ps1. Place the original The Day The World Broke folder alongside tools, close PCem, and run .\tools\extract.ps1 from PowerShell with 7-Zip installed at C:\Program Files\7-Zip. This first copies the original installation to work\reference and extracts the required files to work\TDTWB. Allow room for the entire installation and extracted files.
 
@@ -44,7 +44,11 @@ cd work/releases/win64
 sha256sum -c SHA256SUMS
 ```
 
-Use a new build directory and label on each rebuild. Reduce JOBS on memory-constrained machines. A git version probe may report that the archived tree is outside a repository. Check the final link and command exit code. The release profile enables optimization and only mTropolis, excludes state injection and bulk diagnostic patches, and includes optional scene-checked pointer and key replay and captures. The default Play.cmd never enables test input. Package contents include runtime licenses. The source kit records installed UCRT64 package versions.
+The source kit includes the ordered shared engine series under patches/engine, the World Broke detector override and separate input and capture controls. Keep the patches/series file with the engine directory. Use a new build directory and label on each rebuild. Reduce JOBS on memory-constrained machines. A git version probe may report that the archived tree is outside a repository. Check the final link and command exit code. The release profile enables optimization and only mTropolis, excludes state injection and bulk diagnostic patches, and includes optional scene-checked pointer and key replay and captures. The default Play.cmd never enables test input. Package contents include runtime licenses. The source kit records installed UCRT64 package versions.
+
+## What changed in 0.3.0
+
+This build uses the ten patches from [shared revision 6def039](https://github.com/fpqc/uncle-albert-mtropolis/tree/6def039280d55a45e9e6b9c2c03cdf0061f4b178). In the shop, idle choices use blue and hover uses cyan. The control bar check follows the up command and motion start and end events before the gear click. The [original pattern clock and indexed colors](https://github.com/fpqc/uncle-albert-mtropolis/blob/6def039280d55a45e9e6b9c2c03cdf0061f4b178/notes/keyboard-dispatch.md#the-retirement-photo) replace earlier estimates. Both photo modes must complete once and trigger MN10S01. The logo check follows indexed palette mapping through the final cel. These tests cover event delivery and sampled pixels. Hardware audio and a continuous playthrough of this binary remain open.
 
 ## Optional regression tests
 
@@ -166,7 +170,7 @@ This probe uses SDL dummy devices. It does not test the desktop mouse or speaker
 
 ## Presentation regressions
 
-Use new probe folders and the same private slot 4, 5 and 7 saves described above. Compare a 43.75 second photo click in both modes with the next captured frame. The checker measures channel values, completion and sound, the two mask messages and the opening movie. It needs Pillow. A very busy machine can miss the mid-transition screenshot.
+Use new probe folders and the same private slot 4, 5 and 7 saves described above. Compare a 43.87 second photo click in both modes with the next captured frame. The photo uses the original 16-tick pattern duration of 267 ms. The checker measures channel values, completion and sound, the two mask messages and the opening movie. It needs Pillow. A very busy machine can miss the mid-transition screenshot.
 
 ```powershell
 python tools/windows/probe.py $player linear work/smooth --smooth --saves work/shoplater/saves

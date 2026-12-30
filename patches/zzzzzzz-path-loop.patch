@@ -1,9 +1,0 @@
---- a/engines/mtropolis/modifiers.cpp
-+++ b/engines/mtropolis/modifiers.cpp
-@@ -1138,5 +1138,5 @@
- 	if (isPlayingForward) {
- 		nextPointIndex = _currentPointIndex + 1;
--		if (nextPointIndex > _points.size())
-+		if (nextPointIndex >= _points.size())
- 			nextPointIndex = 0;
- 	} else {

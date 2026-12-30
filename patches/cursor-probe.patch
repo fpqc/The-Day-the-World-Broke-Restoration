@@ -1,22 +1,3 @@
---- a/engines/mtropolis/runtime.cpp
-+++ b/engines/mtropolis/runtime.cpp
-@@ -5111,6 +5111,8 @@
- 	if ((cursor != _lastFrameCursor || !_lastFrameMouseVisible) && mouseVisible) {
- 		CursorMan.showMouse(true);
- 		CursorMan.replaceCursor(cursor->getCursor());
-+		debug(4, "Cursor displayed %ux%u hotspot %u,%u", cursor->getCursor()->getWidth(),
-+				cursor->getCursor()->getHeight(), cursor->getCursor()->getHotspotX(), cursor->getCursor()->getHotspotY());
- 
- 		_lastFrameCursor = cursor;
- 		_lastFrameMouseVisible = true;
-@@ -6568,6 +6570,7 @@
- 			Common::SharedPtr<CursorGraphicCollection> cursorGraphics = _project->getCursorGraphics();
- 			if (cursorGraphics) {
- 				Common::SharedPtr<CursorGraphic> graphic = cursorGraphics->getGraphicByID(selectedCursor);
-+				debug(4, "Cursor resource %u %s", selectedCursor, graphic ? "ready" : "missing");
- 				if (graphic) {
- 					Common::SharedPtr<Window> mainWindow = _mainWindow.lock();
- 					mainWindow->setCursorGraphic(graphic);
 --- a/engines/mtropolis/mtropolis.cpp
 +++ b/engines/mtropolis/mtropolis.cpp
 @@ -353,7 +353,10 @@

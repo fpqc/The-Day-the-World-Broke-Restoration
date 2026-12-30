@@ -44,9 +44,9 @@ def verify(smooth, classic, mask, logo):
     for script in ("ddbe0a", "126f1", "3dca3"):
         if f"Miniscript error in ({script} " in log:
             raise ValueError(script)
-    ordered(log, "cursor element cleared by ddbe0a", "Indexed image fade d4db",
+    ordered(log, "Modifier ddbe0a 'PE->set wm.cursorelement to none' consumed message (2001,0)", "Indexed image fade d4db",
             "Object 126f1 ", "'disablebuttons' to ddf547", "Object 126f1 ", "'setLayer' to 478079 'maskoverlay' with value 973")
-    ordered(trace(logo), "HMILOGO matched QuickTime endpoint swap", "'At Last Cell' to d165")
+    ordered(trace(logo), "'Play' to d165 'HMILOGO'", "Movie d165 remapped indexed palette", "'At Last Cell' to d165")
     if "Alpha fade was applied" in log or "Indexed image fade 25f0d9" not in log:
         raise ValueError("Check title opacity")
     print("PASS mask, logo, image fades and", len(errors), "contrast samples. Median error", round(median(errors), 2))

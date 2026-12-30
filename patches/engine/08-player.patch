@@ -1,0 +1,51 @@
+--- a/engines/mtropolis/mtropolis.cpp
++++ b/engines/mtropolis/mtropolis.cpp
+@@ -292,7 +292,22 @@
+ 	_runtime->switchDisplayMode(selectedMode, fakeMode);
+ 	_runtime->setDisplayResolution(preferredWidth, preferredHeight);
+ 
+-	initGraphics(preferredWidth, preferredHeight, &modePixelFormats[selectedMode]);
++	// Keep the project in its native indexed format. Only the final
++	// presentation surface needs true color for a smooth crossfade.
++	if (_gameDescription->bootID == MTBOOT_WORLDBROKE_EN)
++		HackSuites::addWorldBrokeQuirks(*_gameDescription, _runtime->getHacks());
++	const bool requested = _runtime->getHacks().game.linearPresentation &&
++			selectedMode == kColorDepthMode8Bit && ConfMan.hasKey("worldbroke_linear") &&
++			ConfMan.getBool("worldbroke_linear");
++	ColorDepthMode output = selectedMode;
++	if (requested) {
++		if (haveCloseMode[kColorDepthMode32Bit] && modePixelFormats[kColorDepthMode32Bit].bytesPerPixel == 4)
++			output = kColorDepthMode32Bit;
++		else if (haveCloseMode[kColorDepthMode16Bit])
++			output = kColorDepthMode16Bit;
++	}
++	initGraphics(preferredWidth, preferredHeight, &modePixelFormats[output]);
++	debug(2, "WorldBroke presentation %d bytes, linear requested %d", _system->getScreenFormat().bytesPerPixel, requested);
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+ 	if (ConfMan.getBool("mtropolis_debug_at_start")) {
+@@ -326,6 +341,14 @@
+ 		}
+ 	} else if (_gameDescription->gameID == GID_MTI) {
+ 		HackSuites::addMTIQuirks(*_gameDescription, _runtime->getHacks());
++	} else if (_gameDescription->bootID == MTBOOT_FTTS_WIN_EN) {
++		HackSuites::addFairyTaleQuirks(*_gameDescription, _runtime->getHacks());
++	} else if (_gameDescription->bootID == MTBOOT_ALBERT1_WIN_EN) {
++		HackSuites::addMagicalAlbumQuirks(*_gameDescription, _runtime->getHacks());
++	} else if (_gameDescription->bootID == MTBOOT_ALBERT2_WIN_EN) {
++		HackSuites::addFabulousVoyageQuirks(*_gameDescription, _runtime->getHacks());
++	} else if (_gameDescription->bootID == MTBOOT_ALBERT3_WIN_EN) {
++		HackSuites::addMysteriousIslandQuirks(*_gameDescription, _runtime->getHacks());
+ 	} else if (_gameDescription->gameID == GID_UNIT) {
+ 		Palette pal;
+ 		pal.initDefaultPalette(2);
+--- a/engines/mtropolis/mtropolis.h
++++ b/engines/mtropolis/mtropolis.h
+@@ -67,6 +67,7 @@
+ 	bool namedSave(ISaveWriter *writer, const Graphics::Surface *screenshotOverride, const Common::String &fileName) override;
+ 	bool autoSave(ISaveWriter *writer) override;
+ 	bool promptLoad(ISaveReader *reader) override;
++	bool namedSaveExists(const Common::String &fileName) override;
+ 	bool namedLoad(ISaveReader *reader, const Common::String &fileName) override;
+ 
+ 	const Graphics::Surface *getSavegameScreenshot() const;

@@ -1,4 +1,4 @@
-"""Visual regression for preview1, default 544x408 captures and the natural five slots."""
+"""Visual regression for the 955 indexed palette, default 544x408 captures and the natural five slots."""
 from pathlib import Path
 import sys
 from PIL import Image
@@ -19,7 +19,8 @@ def count(image, rect, rgb):
 def choices(image):
     if count(image, (180, 380, 360, 406), (255, 255, 255)) > 50:
         raise SystemExit("White checkerboard covers the scene")
-    return tuple(count(image, (0, y, 365, y + 17), (156, 255, 255)) for y in (315, 351))
+    # The idle script requests blue. Cyan is reserved for hover.
+    return tuple(count(image, (0, y, 365, y + 17), (16, 158, 255)) for y in (315, 351))
 
 
 if __name__ == "__main__":
@@ -32,6 +33,6 @@ if __name__ == "__main__":
         raise SystemExit(f"Inspect dialogue glyphs {first} -> {second}")
     slot = frame(busy, 34)
     rect = (66, 107, 239, 122)
-    if count(slot, rect, (0, 0, 0)) < 2300 or count(slot, rect, (255, 255, 247)) < 15:
+    if count(slot, rect, (0, 0, 0)) < 2300 or count(slot, rect, (247, 247, 231)) < 15:
         raise SystemExit("First saved name or its black background is missing")
     print("PASS menu contrast, bar transparency and two distinct prompts", first, second)

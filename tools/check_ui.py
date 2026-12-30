@@ -21,17 +21,20 @@ def check(case, path):
             raise SystemExit(line)
     gear = "'Mouse Up' to 3cae9e"
     menu = "'Scene Started' to 378ed0"
-    bar = "Slide 3cda5e from 0,408 to 0,315"
+    # Require the Up modifier and both motion events on the bar before gear input.
+    bar = ("Modifier 3cda5e 'ControlUp!->Into Scene, Up<-Control Down!' consumed message (900,336)",
+           "posted message (501,0) 'Motion Started' to 3cf8b5 'controlbar'",
+           "posted message (502,0) 'Motion Started' to 3cf8b5 'controlbar'")
     south = "'Scene Started' to dc71f7"
     east = "'Scene Started' to dc653e"
     if case == "slot-save":
-        ordered(log, south, bar, gear, menu, "'Scene Started' to 377e5e",
+        ordered(log, south, *bar, gear, menu, "'Scene Started' to 377e5e",
                 "'Element Enable Edit' to 44c2cd", "REPLAY 377e5e key 120",
                 "REPLAY 377e5e key 121", "REPLAY 377e5e key 13",
                 "'SRgame1' consumed message (900,375)",
                 "'SRNameRoom' consumed message (900,411)", menu)
     elif case == "slot-restore":
-        ordered(log, south, east, bar, gear, menu, "'Scene Started' to 3787ea",
+        ordered(log, south, east, *bar, gear, menu, "'Scene Started' to 3787ea",
                 "'SRNameRoom' consumed message (900,412)",
                 "'SRgame1' consumed message (900,376)", south,
                 "'Mouse Up' to ddc336", east)
@@ -52,7 +55,7 @@ def check(case, path):
                       "'ekitfound' to 3cbed7", "'Scene Started' to dca9e2"]
             if case in ("iron-close", "iron-fast", "iron-retry"):
                 prefix.extend(["'Scene Started' to 43b5c", "'Scene Started' to dca9e2"])
-        ordered(log, *prefix, bar, "'Mouse Up' to 3cbed7", "posted message (900,218)",
+        ordered(log, *prefix, *bar, "'Mouse Up' to 3cbed7", "posted message (900,218)",
                 "'ekitOpen' to eebdf", "'ekitOpen' to " + scene,
                 "'Mouse Up' to 3cbed7", "posted message (900,176)",
                 "'ekitClosed' to eebdf", "'ekitClosed' to " + scene, gear, menu)

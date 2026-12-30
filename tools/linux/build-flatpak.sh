@@ -7,7 +7,7 @@ test ! -e "$dest"
 mkdir -p "$dest/src/work"
 cp work/source.tar "$dest/src/work/"
 mkdir "$dest/src/patches" "$dest/src/tools"
-cp patches/*.patch "$dest/src/patches/"
+cp -r patches/engine patches/series patches/*.patch "$dest/src/patches/"
 cp tools/build.sh "$dest/src/tools/"
 flatpak build-init "$dest/app" "$id" org.freedesktop.Sdk org.freedesktop.Platform 25.08
 flatpak build --bind-mount="/run/source=$dest/src" --build-dir=/run/source \

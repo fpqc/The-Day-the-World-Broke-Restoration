@@ -1,0 +1,1050 @@
+--- a/engines/mtropolis/plugin/ftts.cpp
++++ b/engines/mtropolis/plugin/ftts.cpp
+@@ -21,30 +21,577 @@
+ 
+ #include "mtropolis/plugin/ftts.h"
+ #include "mtropolis/plugins.h"
++#include "mtropolis/miniscript.h"
++#include "common/random.h"
++#include "common/endian.h"
++#include "graphics/managed_surface.h"
+ 
+ namespace MTropolis {
+ 
+ namespace FTTS {
+ 
++RubberBandModifier::~RubberBandModifier() {
++	disable(_runtime);
++}
++
++Common::SharedPtr<Modifier> RubberBandModifier::shallowClone() const {
++	Common::SharedPtr<RubberBandModifier> copy(new RubberBandModifier(*this));
++	copy->_runtime = nullptr;
++	return copy;
++}
++
++bool RubberBandModifier::respondsToEvent(const Event &evt) const {
++	return evt.eventType == EventIDs::kParentEnabled || evt.eventType == EventIDs::kParentDisabled;
++}
++
++VThreadState RubberBandModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	if (msg->getEvent().eventType == EventIDs::kParentDisabled)
++		disable(runtime);
++	else if (!_runtime) {
++		_runtime = runtime;
++		runtime->addPostEffect(this);
++	}
++	return kVThreadReturn;
++}
++
++void RubberBandModifier::disable(Runtime *runtime) {
++	if (_runtime) {
++		_runtime->removePostEffect(this);
++		_runtime->setSceneGraphDirty();
++		_runtime = nullptr;
++	}
++}
++
++MiniscriptInstructionOutcome RubberBandModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "type") {
++		DynamicValueWriteIntegerHelper<int32>::create(&_type, result);
++		if (_runtime)
++			_runtime->setSceneGraphDirty();
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	return Modifier::writeRefAttribute(thread, result, attrib);
++}
++
++void RubberBandModifier::renderPostEffect(Graphics::ManagedSurface &surface) const {
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual() || surface.format.bytesPerPixel != 1)
++		return;
++	const VisualElement *visual = static_cast<VisualElement *>(owner);
++	const Common::Rect rect = visual->getRelativeRect();
++	const int w = rect.width(), h = rect.height();
++	if (!visual->isVisible() || w <= 0 || h <= 0 || w % 28 || h % 28 || _type < 0 || _type > 2 || (_type && w != h))
++		return;
++
++	// The Windows kit outlines 28-pixel tiles with palette entry 6.
++	// The diagonal bands have flat caps and four-pixel sides.
++	const Common::Point origin = visual->getCachedAbsoluteOrigin();
++	for (int y = MAX(0, -origin.y); y < h && origin.y + y < surface.h; ++y) {
++		const int left = _type == 1 ? MAX(0, w - 20 - y) : _type == 2 ? MAX(0, y - 19) : 0;
++		const int right = _type == 1 ? MIN(w, w + 19 - y) : _type == 2 ? MIN(w, y + 20) : w;
++		for (int x = MAX(left, -origin.x); x < right && origin.x + x < surface.w; ++x) {
++			if (y < 4 || y >= h - 4 || x < left + 4 || x >= right - 4)
++				surface.setPixel(origin.x + x, origin.y + y, 6);
++		}
++	}
++}
++
++bool AlienWriterModifier::load(const PlugInModifierLoaderContext &context, const Data::FTTS::AlienWriterModifier &data) {
++	_program = data.program;
++	return data.execute.type == Data::PlugInTypeTaggedValue::kEvent && _execute.load(data.execute.value.asEvent);
++}
++
++bool AlienWriterModifier::respondsToEvent(const Event &evt) const {
++	return _execute.respondsTo(evt);
++}
++
++Common::SharedPtr<Modifier> AlienWriterModifier::shallowClone() const {
++	return Common::SharedPtr<Modifier>(new AlienWriterModifier(*this));
++}
++
++// ACod uses big-endian operands even in Windows projects. Keep offsets
++// and values separate. No project-supplied address is a host pointer.
++class AlienExecution {
++public:
++	AlienExecution(Runtime *runtime, Modifier *owner, const Common::SharedPtr<MessageProperties> &msg)
++		: _runtime(runtime), _owner(owner), _thread(runtime, msg, nullptr, nullptr, owner) {}
++
++	bool run(const Common::Array<byte> &code);
++
++private:
++	struct Argument {
++		int slot = -1;
++		DynamicValue literal;
++	};
++
++	Runtime *_runtime;
++	Modifier *_owner;
++	MiniscriptThread _thread;
++	Common::Array<DynamicValue> _locals;
++	Common::Array<Argument> _args;
++
++	bool invoke(const Common::String &name, uint count);
++	bool access(RuntimeObject *object, Common::String attr, const DynamicValue &index, DynamicValue &value, bool writing);
++};
++
++bool AlienExecution::run(const Common::Array<byte> &code) {
++	if (code.size() < 28 || READ_BE_UINT32(&code[4]) != 24)
++		return false;
++	const uint end = READ_BE_UINT32(&code[12]);
++	if (end < 28 || end > code.size() || code[24] != 1 || code[25] != 0x46)
++		return false;
++
++	// Locals use even byte offsets (including the cleanup references).
++	// Register 6 addresses locals and 8 addresses PC-relative constants.
++	_locals.resize(READ_BE_UINT16(&code[26]) / 2);
++	uint pc = 28;
++	int status = 0;
++	bool equal = false;
++	for (uint budget = 0; budget < 131072 && pc < end; ++budget) {
++		const byte *op = &code[pc];
++		if (*op == 6)
++			return true;
++		if (end - pc < 2 || _args.size() > 32)
++			return false;
++		if (*op == 7 && op[1] == 0xc6) {
++			pc += 2;
++			continue;
++		}
++		if (*op == 0x12 && op[1] == 0xcd) {
++			_args.push_back(Argument()); // Execution context
++			pc += 2;
++			continue;
++		}
++		if (end - pc < 4)
++			return false;
++		const uint offset = READ_BE_UINT16(op + 2);
++		const uint target = pc + offset;
++		if (*op == 5 && end - pc >= 5) {
++			Argument arg;
++			arg.literal.setInt(int32(READ_BE_UINT32(op + 1)));
++			_args.push_back(arg);
++			pc += 5;
++		} else if (*op == 0x16 && op[1] == 0xd6) {
++			if (offset % 2 || offset / 2 >= _locals.size())
++				return false;
++			Argument arg;
++			arg.slot = offset / 2;
++			_args.push_back(arg);
++			pc += 4;
++		} else if (*op == 0x16 && op[1] == 0xd8) {
++			if (target < end || target >= code.size())
++				return false;
++			const char *str = reinterpret_cast<const char *>(&code[target]);
++			if (!memchr(str, 0, code.size() - target))
++				return false;
++			Argument arg;
++			arg.literal.setString(str);
++			_args.push_back(arg);
++			pc += 4;
++		} else if (*op == 4 && op[1] == 0xd8) {
++			if (target < end || target + 60 > code.size())
++				return false;
++			const byte *desc = &code[target];
++			if (!memchr(desc, 0, 33) || !memchr(desc + 33, 0, 17))
++				return false;
++			const char *library = reinterpret_cast<const char *>(desc + 33);
++			if (strcmp(library, "XCodeLibraryStnd") && strcmp(library, "AlienStringLib") && strcmp(library, "SLib") &&
++					strcmp(library, "AlienMiscLib") && strcmp(library, "AlienMathLib"))
++				return false;
++			const uint count = desc[58] + (desc[59] & 1);
++			const char *name = reinterpret_cast<const char *>(desc);
++			if (!count || count > 6 || count > _args.size())
++				return false;
++			status = invoke(name, count) ? 0 : 1;
++			if (status)
++				warning("AlienWriter: unsupported call %s at %x", name, pc);
++			_args.resize(_args.size() - count);
++			pc += 4;
++		} else if (*op == 10 && end - pc >= 6) {
++			int32 actual = status;
++			if (op[1] == 0xd6 && end - pc >= 8) {
++				const uint pos = READ_BE_UINT16(op + 6);
++				if (pos % 2 || pos / 2 >= _locals.size() || !_locals[pos / 2].roundToInt(actual))
++					return false;
++				pc += 8;
++			} else if (op[1] == 0xc9)
++				pc += 6;
++			else
++				return false;
++			equal = actual == int32(READ_BE_UINT32(op + 2));
++		} else if ((*op == 30 || *op == 31) && op[1] == 0xd6) {
++			if (offset % 2 || offset / 2 >= _locals.size())
++				return false;
++			_locals[offset / 2].setInt((*op == 30) == equal ? 1 : 0);
++			pc += 4;
++		} else if ((*op == 3 || *op == 12) && op[1] == 0xd8) {
++			// Branch displacements are signed and relative to the opcode.
++			const int32 destination = int32(pc) + int16(offset);
++			if (destination < 28 || destination >= int32(end))
++				return false;
++			pc = (*op == 3 || !equal) ? uint(destination) : pc + 4;
++		} else if ((*op == 0x11 || *op == 0x26) && end - pc >= 7 && op[1] == 0xd6 && op[2] == 0xd6) {
++			const uint src = READ_BE_UINT16(op + 3);
++			const uint dst = READ_BE_UINT16(op + 5);
++			if ((src | dst) & 1 || src / 2 >= _locals.size() || dst / 2 >= _locals.size())
++				return false;
++			const DynamicValue &source = _locals[src / 2];
++			DynamicValue &dest = _locals[dst / 2];
++			if (source.getType() != DynamicValueTypes::kInteger)
++				return false;
++			if (*op == 0x11)
++				dest.setInt(source.getInt());
++			else if (dest.getType() == DynamicValueTypes::kInteger)
++				dest.setInt(dest.getInt() & source.getInt());
++			else
++				return false;
++			pc += 7;
++		} else {
++			warning("Alien opcode %x at %x", *op, pc);
++			return false;
++		}
++	}
++	return false;
++}
++
++bool AlienExecution::access(RuntimeObject *object, Common::String attr, const DynamicValue &index, DynamicValue &value, bool writing) {
++	if (!object)
++		return false;
++	attr.toLowercase();
++	const bool indexed = index.getType() != DynamicValueTypes::kInteger || index.getInt() != 0;
++	if (!writing)
++		return indexed ? object->readAttributeIndexed(&_thread, value, attr, index) : object->readAttribute(&_thread, value, attr);
++
++	if (!indexed && attr == "value" && object->isModifier() && static_cast<Modifier *>(object)->isVariable())
++		return static_cast<VariableModifier *>(object)->varSetValue(&_thread, value);
++	DynamicValueWriteProxy proxy;
++	MiniscriptInstructionOutcome result = indexed ? object->writeRefAttributeIndexed(&_thread, proxy, attr, index)
++		: object->writeRefAttribute(&_thread, proxy, attr);
++	if (result != kMiniscriptInstructionOutcomeContinue || !proxy.pod.ifc)
++		return false;
++	return proxy.pod.ifc->write(&_thread, value, proxy.pod.objectRef, proxy.pod.ptrOrOffset) == kMiniscriptInstructionOutcomeContinue;
++}
++
++bool AlienExecution::invoke(const Common::String &name, uint count) {
++	// Nested calls leave earlier arguments on the stack. Only the
++	// descriptor's trailing arguments participate in the current call.
++	DynamicValue scratch[6];
++	DynamicValue *args[6];
++	for (uint i = 0; i < 6; ++i) {
++		args[i] = &scratch[i];
++		if (i < count) {
++			Argument &arg = _args[_args.size() - count + i];
++			args[i] = arg.slot < 0 ? &arg.literal : &_locals[arg.slot];
++		}
++	}
++	DynamicValue &a = *args[0], &b = *args[1], &c = *args[2], &d = *args[3];
++	auto object = [](const DynamicValue &v) -> RuntimeObject * {
++		return v.getType() == DynamicValueTypes::kObject ? v.getObject().object.lock().get() : nullptr;
++	};
++	auto str = [](const DynamicValue &v) {
++		return v.getType() == DynamicValueTypes::kString ? v.getString() : Common::String();
++	};
++	auto number = [](const DynamicValue &v) {
++		int32 n = 0;
++		if (v.getType() == DynamicValueTypes::kBoolean)
++			return int32(v.getBool());
++		v.roundToInt(n);
++		return n;
++	};
++
++	auto real = [&](const DynamicValue &v) {
++		return v.getType() == DynamicValueTypes::kFloat ? v.getFloat() : double(number(v));
++	};
++
++	if (name == "_ResolveSelf")
++		b.setObject(_owner->getSelfReference());
++	else if (name == "_ResolveObjectRef") {
++		RuntimeObject *scope = object(a);
++		if (!scope)
++			return false;
++		Common::WeakPtr<RuntimeObject> found;
++		const Common::String key = str(b);
++		VarReference ref(0xffffffff, key);
++		if (scope->isModifier()) {
++			Modifier *mod = static_cast<Modifier *>(scope);
++			if (key.equalsIgnoreCase("scene") && _runtime->getActiveMainScene())
++				found = _runtime->getActiveMainScene()->getSelfReference();
++			else if (key.equalsIgnoreCase("element") && mod->findStructuralOwner())
++				found = mod->findStructuralOwner()->getSelfReference();
++			else {
++				if (mod->getChildContainer()) {
++					for (const auto &child : mod->getChildContainer()->getModifiers())
++						if (key.equalsIgnoreCase(child->getName()))
++							found = child->getSelfReference();
++				}
++				if (found.expired())
++					ref.resolve(mod, found);
++			}
++		} else if (scope->isStructural())
++			ref.resolve(static_cast<Structural *>(scope), found);
++		if (found.expired()) {
++			auto global = _runtime->getProject()->findGlobalVarWithName(key);
++			if (global)
++				found = global->getSelfReference();
++		}
++		if (found.expired()) {
++			warning("Missing Alien reference %s", key.c_str());
++			return false;
++		}
++		c.setObject(found);
++	} else if (name == "_GetAttribute" || name == "_SetAttribute") {
++		return access(object(a), str(b), c, d, name == "_SetAttribute");
++	} else if (name == "_DisposeData")
++		a = DynamicValue();
++	else if (name == "_CopyData" || name == "_InitString" || name == "_InitInteger")
++		a = b;
++	else if (name == "_InitBoolean")
++		a.setBool(number(b) != 0);
++	else if (name == "_CompareData") {
++		const int cmp = a.getType() == DynamicValueTypes::kString ? strcmp(str(a).c_str(), str(b).c_str()) :
++			(real(a) < real(b) ? -1 : real(a) > real(b) ? 1 : 0);
++		c.setInt(cmp < 0 ? -1 : cmp > 0 ? 1 : 0);
++	} else if (name == "_AddData" && a.getType() == DynamicValueTypes::kString) {
++		if (str(a).size() + str(b).size() > 65535)
++			return false;
++		c.setString(str(a) + str(b));
++	} else if (name == "_AddData")
++		c.setInt(uint32(number(a)) + uint32(number(b)));
++	else if (name == "_SubtractData")
++		c.setInt(uint32(number(a)) - uint32(number(b)));
++	else if (name == "_MultiplyData")
++		c.setInt(uint32(number(a)) * uint32(number(b)));
++	else if (name == "_DivideData") {
++		// Integer division truncates. FTW uses i/2 == (i+1)/2 to
++		// decide which neighbor of an endpoint is its partner.
++		if (a.getType() == DynamicValueTypes::kInteger && b.getType() == DynamicValueTypes::kInteger) {
++			int32 divisor = b.getInt();
++			c.setInt(int32(int64(a.getInt()) / (divisor ? divisor : 1)));
++		} else if (real(b) != 0)
++			c.setFloat(real(a) / real(b));
++		else
++			return false;
++	} else if (name == "round")
++		b.setFloat(trunc(real(a) + 0.5));
++	else if (name == "_InitData")
++		a = DynamicValue();
++	else if (name == "_InitPoint")
++		a.setPoint(Common::Point(number(b), number(c)));
++	else if (name == "_GetMomData" || name == "_SetMomData") {
++		const bool reading = name == "_GetMomData";
++		const int field = number(reading ? c : d);
++		if (a.getType() != DynamicValueTypes::kPoint || number(reading ? b : c) != 10 || (field != 1 && field != 2))
++			return false;
++		Common::Point point = a.getPoint();
++		if (reading)
++			d.setInt(field == 1 ? point.x : point.y);
++		else {
++			(field == 1 ? point.x : point.y) = number(b);
++			a.setPoint(point);
++		}
++	} else if (name == "Char2Ascii") {
++		if (a.getType() == DynamicValueTypes::kString && str(a).size() == 1)
++			b.setInt(int8(str(a)[0]));
++	} else if (name == "Num2String") {
++		if (a.getType() == DynamicValueTypes::kInteger)
++			b.setString(Common::String::format("%d", a.getInt()));
++		else if (a.getType() == DynamicValueTypes::kFloat)
++			b.setString(Common::String::format("%f", a.getFloat()));
++	} else if (name == "Debug")
++		debug(3, "AlienWriter: %s", str(a).c_str());
++	else if (name == "StringSize")
++		b.setInt(str(a).size());
++	else if (name == "Ascii")
++		b.setString(Common::String(char(number(a))));
++	else if (name == "GetChars") {
++		const Common::String text = str(a);
++		const uint start = MAX<int32>(1, number(b)) - 1;
++		const uint end = MIN<uint>(text.size(), MAX<int32>(0, number(c)));
++		d.setString(start < end ? text.substr(start, end - start) : Common::String());
++	} else if (name == "ItemCount" || name == "GetItem" || name == "DeleteItem") {
++		const Common::String text = str(a);
++		const Common::String sep = name == "ItemCount" ? str(b) : str(c);
++		if (sep.size() != 1)
++			return false;
++		int item = 1;
++		uint start = 0;
++		for (uint i = 0; i <= text.size(); ++i) {
++			if (i != text.size() && text[i] != sep[0])
++				continue;
++			if (name != "ItemCount" && item == number(b)) {
++				if (name == "GetItem")
++					d.setString(text.substr(start, i - start));
++				else
++					d.setString(text.substr(0, start) + (i == text.size() ? Common::String() : text.substr(i + 1)));
++				return true;
++			}
++			start = i + 1;
++			++item;
++		}
++		if (name != "ItemCount")
++			return false;
++		c.setInt(item - 1);
++	} else if (name == "_SendMessage" || name == "SendMessage") {
++		const bool extended = name == "SendMessage";
++		RuntimeObject *target = object(b);
++		if (!target || !target->isStructural())
++			return false;
++		Event evt;
++		if (!_runtime->getProject()->findAuthorMessage(str(extended ? a : c), evt))
++			return false;
++		Common::SharedPtr<MessageProperties> props(new MessageProperties(evt, extended ? c : DynamicValue(), _owner->getSelfReference()));
++		const bool relay = !extended || number(*args[4]);
++		const bool cascade = !extended || number(*args[5]);
++		Common::SharedPtr<MessageDispatch> dispatch(new MessageDispatch(props, static_cast<Structural *>(target), cascade, relay, false));
++		if (extended && number(d))
++			_runtime->sendMessageOnVThread(dispatch);
++		else
++			_runtime->queueMessage(dispatch);
++	} else if (name != "_PostDebugMessage")
++		return false;
++	return true;
++}
++
++VThreadState AlienWriterModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	AlienExecution execution(runtime, this, msg);
++	if (!execution.run(_program))
++		warning("AlienWriter: stopped unsupported program %x", getStaticGUID());
++	return kVThreadReturn;
++}
++
+ MotionModifier::MotionModifier() {
+ }
+ 
+ MotionModifier::~MotionModifier() {
++	disable(nullptr);
+ }
+ 
+ bool MotionModifier::load(const PlugInModifierLoaderContext &context, const Data::FTTS::MotionModifier &data) {
++	typedef Data::PlugInTypeTaggedValue Value;
++	if (data.start.type != Value::kEvent || data.stop.type != Value::kEvent || data.dest.type != Value::kPoint ||
++			data.bySteps.type != Value::kBoolean || data.steps.type != Value::kInteger || data.rate.type != Value::kFloat ||
++			data.frequency.type != Value::kInteger || data.receiver.type != Value::kLabel || data.flags.type != Value::kInteger)
++		return false;
++	_bySteps = data.bySteps.value.asBoolean != 0;
++	_steps = data.steps.value.asInt;
++	_rate = data.rate.value.asFloat.toXPFloat().toDouble();
++	_frequency = data.frequency.value.asInt;
++	MessageFlags &flags = _completion.messageFlags;
++	flags.immediate = (data.flags.value.asInt & 1) != 0;
++	flags.cascade = (data.flags.value.asInt & 2) != 0;
++	flags.relay = (data.flags.value.asInt & 4) != 0;
++	return _start.load(data.start.value.asEvent) && _stop.load(data.stop.value.asEvent) &&
++			data.dest.value.asPoint.toScummVMPoint(_dest) &&
++			_completion.load(data.arrived, flags, data.payload, data.receiver.value.asLabel.labelID);
++}
++
++void MotionModifier::linkInternalReferences(ObjectLinkingScope *scope) {
++	_completion.linkInternalReferences(scope);
++}
++
++void MotionModifier::visitInternalReferences(IStructuralReferenceVisitor *visitor) {
++	_completion.visitInternalReferences(visitor);
++}
++
++bool MotionModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (attrib == "dest")
++		result.setPoint(_dest);
++	else if (attrib == "steps")
++		result.setInt(_steps);
++	else if (attrib == "frequency")
++		result.setInt(_frequency);
++	else if (attrib == "rate")
++		result.setFloat(_rate);
++	else if (attrib == "type")
++		result.setBool(_bySteps);
++	else
++		return Modifier::readAttribute(thread, result, attrib);
+ 	return true;
+ }
+ 
++MiniscriptInstructionOutcome MotionModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (attrib == "dest")
++		DynamicValueWritePointHelper::create(&_dest, result);
++	else if (attrib == "steps")
++		DynamicValueWriteIntegerHelper<int32>::create(&_steps, result);
++	else if (attrib == "frequency")
++		DynamicValueWriteIntegerHelper<int32>::create(&_frequency, result);
++	else if (attrib == "rate")
++		DynamicValueWriteFloatHelper<double>::create(&_rate, result);
++	else if (attrib == "type")
++		DynamicValueWriteBoolHelper::create(&_bySteps, result);
++	else
++		return Modifier::writeRefAttribute(thread, result, attrib);
++	return kMiniscriptInstructionOutcomeContinue;
++}
++
++VisualElement *MotionModifier::getVisual() {
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return nullptr;
++	return static_cast<VisualElement *>(owner);
++}
++
+ bool MotionModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _start.respondsTo(evt) || _stop.respondsTo(evt);
+ }
+ 
+ VThreadState MotionModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	disable(runtime);
++	if (_start.respondsTo(msg->getEvent()) && getVisual()) {
++		_remaining = 0;
++		_next = runtime->getPlayTime() * 1000;
++		_timer = runtime->getScheduler().scheduleMethod<MotionModifier, &MotionModifier::tick>(runtime->getPlayTime() + 1, this);
++	}
+ 	return kVThreadReturn;
+ }
+ 
++void MotionModifier::tick(Runtime *runtime) {
++	_timer.reset();
++	VisualElement *visual = getVisual();
++	if (!visual)
++		return;
++
++	const Common::Rect &rect = visual->getRelativeRect();
++	const Common::Point pos(rect.left, rect.top);
++	// Restart interpolation when another script moves the element between ticks.
++	if (!_remaining || _last != pos) {
++		_x = pos.x;
++		_y = pos.y;
++		_remaining = MAX<int32>(1, _steps);
++	}
++	const int32 frequency = CLIP<int32>(_frequency, 1, 1000);
++	const double dx = _dest.x - _x;
++	const double dy = _dest.y - _y;
++	double fraction = 1.0;
++	if (_bySteps) {
++		fraction = 1.0 / _remaining--;
++	} else {
++		const double distance = sqrt(dx * dx + dy * dy);
++		if (distance > 0 && _rate > 0)
++			fraction = MIN<double>(1.0, _rate / frequency / distance);
++	}
++	_x += dx * fraction;
++	_y += dy * fraction;
++	_last = Common::Point(round(_x), round(_y));
++	VisualElement::OffsetTranslateTaskData delta;
++	delta.dx = _last.x - pos.x;
++	delta.dy = _last.y - pos.y;
++	visual->offsetTranslateTask(delta);
++
++	if (fraction == 1.0) {
++		if (_completion.send.eventType != 1)
++			_completion.sendFromMessenger(runtime, this, visual, DynamicValue(), nullptr);
++	} else {
++		_next += 1000000 / frequency;
++		_timer = runtime->getScheduler().scheduleMethod<MotionModifier, &MotionModifier::tick>((_next + 999) / 1000, this);
++	}
++}
++
+ void MotionModifier::disable(Runtime *runtime) {
++	if (_timer) {
++		_timer->cancel();
++		_timer.reset();
++	}
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -54,32 +601,173 @@
+ #endif
+ 
+ Common::SharedPtr<Modifier> MotionModifier::shallowClone() const {
+-	return Common::SharedPtr<Modifier>(new MotionModifier(*this));
++	Common::SharedPtr<MotionModifier> copy(new MotionModifier(*this));
++	copy->_timer.reset();
++	return copy;
+ }
+ 
+ const char *MotionModifier::getDefaultName() const {
+-	return "Motion Modifier"; // ???
++	return "Motion Modifier";
+ }
+ 
+ SparkleModifier::SparkleModifier() {
+ }
+ 
+ SparkleModifier::~SparkleModifier() {
++	if (_runtime)
++		disable(_runtime);
+ }
+ 
+ bool SparkleModifier::load(const PlugInModifierLoaderContext &context, const Data::FTTS::SparkleModifier &data) {
++	typedef Data::PlugInTypeTaggedValue Value;
++	if (data.start.type != Value::kEvent || data.stop.type != Value::kEvent || data.mode.type != Value::kInteger ||
++			data.rate.type != Value::kInteger || data.radiusMin.type != Value::kInteger || data.radiusMax.type != Value::kInteger ||
++			data.lifeMin.type != Value::kInteger || data.lifeMax.type != Value::kInteger)
++		return false;
++	_mode = data.mode.value.asInt;
++	_rate = CLIP<int32>(data.rate.value.asInt, 1, 1000);
++	_radiusMin = CLIP<int32>(data.radiusMin.value.asInt, 1, 64);
++	_radiusMax = CLIP<int32>(data.radiusMax.value.asInt, _radiusMin, 64);
++	_lifeMin = CLIP<int32>(data.lifeMin.value.asInt, 1, 255);
++	_lifeMax = CLIP<int32>(data.lifeMax.value.asInt, _lifeMin, 255);
++	return _start.load(data.start.value.asEvent) && _stop.load(data.stop.value.asEvent);
++}
++
++int32 *SparkleModifier::property(const Common::String &attrib) {
++	if (attrib == "rate")
++		return &_rate;
++	if (attrib == "radiusmin")
++		return &_radiusMin;
++	if (attrib == "radiusmax")
++		return &_radiusMax;
++	if (attrib == "lifemin")
++		return &_lifeMin;
++	if (attrib == "lifemax")
++		return &_lifeMax;
++	return nullptr;
++}
++
++bool SparkleModifier::readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) {
++	if (int32 *value = property(attrib)) {
++		result.setInt(*value);
++		return true;
++	}
++	return Modifier::readAttribute(thread, result, attrib);
++}
++
++MiniscriptInstructionOutcome SparkleModifier::writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) {
++	if (int32 *value = property(attrib)) {
++		DynamicValueWriteIntegerHelper<int32>::create(value, result);
++		return kMiniscriptInstructionOutcomeContinue;
++	}
++	return Modifier::writeRefAttribute(thread, result, attrib);
++}
++
++bool SparkleModifier::useImageMask(const VisualElement *element, const Graphics::ManagedSurface &mask) {
++	if (_mode != 1 || element != findStructuralOwner())
++		return false;
++	if (!_maskReady) {
++		const uint32 white = mask.format.bytesPerPixel == 1 ? 255 : mask.format.RGBToColor(255, 255, 255);
++		const Common::Rect &bounds = element->getRelativeRect();
++		for (int y = 0; y < mask.h; ++y) {
++			for (int x = 0; x < mask.w; ++x) {
++				if (mask.getPixel(x, y) == white)
++					_maskPoints.push_back(Common::Point(x * bounds.width() / mask.w, y * bounds.height() / mask.h));
++			}
++		}
++		_maskReady = true;
++	}
+ 	return true;
+ }
+ 
+ bool SparkleModifier::respondsToEvent(const Event &evt) const {
+-	return false;
++	return _start.respondsTo(evt) || _stop.respondsTo(evt);
+ }
+ 
+ VThreadState SparkleModifier::consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) {
++	if (_start.respondsTo(msg->getEvent()) && !_runtime) {
++		_runtime = runtime;
++		runtime->addPostEffect(this);
++		tick(runtime);
++	} else if (_stop.respondsTo(msg->getEvent())) {
++		disable(runtime);
++	}
+ 	return kVThreadReturn;
+ }
+ 
+ void SparkleModifier::disable(Runtime *runtime) {
++	if (_timer) {
++		_timer->cancel();
++		_timer.reset();
++	}
++	if (_runtime) {
++		_runtime->removePostEffect(this);
++		_runtime->setSceneGraphDirty();
++		_runtime = nullptr;
++	}
++	_maskPoints.clear();
++	_maskReady = false;
++	for (Particle &particle : _particles)
++		particle = Particle();
++}
++
++void SparkleModifier::tick(Runtime *runtime) {
++	_timer.reset();
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual()) {
++		disable(runtime);
++		return;
++	}
++	VisualElement *visual = static_cast<VisualElement *>(owner);
++	const Common::Rect &rect = visual->getRelativeRect();
++	for (Particle &particle : _particles) {
++		if (particle.hold && ++particle.age >= (2 * particle.radius + 1) * particle.hold)
++			particle.hold = 0;
++	}
++
++	// One slot is sampled per update. A busy slot skips this emission.
++	Common::RandomSource *random = runtime->getRandom();
++	Particle &particle = _particles[random->getRandomNumber(4)];
++	if (!particle.hold && !rect.isEmpty() && (_mode != 1 || !_maskPoints.empty())) {
++		const int32 radius = CLIP<int32>(_radiusMin, 1, 64);
++		const int32 hold = CLIP<int32>(_lifeMin, 1, 255);
++		particle.age = 0;
++		particle.radius = random->getRandomNumberRng(radius, CLIP<int32>(_radiusMax, radius, 64));
++		particle.hold = random->getRandomNumberRng(hold, CLIP<int32>(_lifeMax, hold, 255));
++		if (_mode == 1) {
++			particle.point = _maskPoints[random->getRandomNumber(_maskPoints.size() - 1)];
++		} else {
++			particle.point.x = random->getRandomNumber(rect.width() - 1);
++			particle.point.y = random->getRandomNumber(rect.height() - 1);
++		}
++	}
++	runtime->setSceneGraphDirty();
++	_timer = runtime->getScheduler().scheduleMethod<SparkleModifier, &SparkleModifier::tick>(runtime->getPlayTime() + 1000 / CLIP<int32>(_rate, 1, 1000), this);
++}
++
++void SparkleModifier::renderPostEffect(Graphics::ManagedSurface &surface) const {
++	Structural *owner = findStructuralOwner();
++	if (!owner || !owner->isElement() || !static_cast<Element *>(owner)->isVisual())
++		return;
++	VisualElement *visual = static_cast<VisualElement *>(owner);
++	if (!visual->isVisible())
++		return;
++	const Common::Point origin = visual->getCachedAbsoluteOrigin();
++	const uint32 white = surface.format.bytesPerPixel == 1 ? 255 : surface.format.RGBToColor(255, 255, 255);
++	for (const Particle &particle : _particles) {
++		if (!particle.hold)
++			continue;
++		const int phase = particle.age / particle.hold;
++		const int radius = MIN(phase, 2 * particle.radius - phase);
++		const int x = origin.x + particle.point.x, y = origin.y + particle.point.y;
++		// Approximate the kit's expanding and contracting glint without copying its masks.
++		for (int i = -radius; i <= radius; ++i) {
++			if (y >= 0 && y < surface.h && x + i >= 0 && x + i < surface.w)
++				surface.setPixel(x + i, y, white);
++			if (x >= 0 && x < surface.w && y + i >= 0 && y + i < surface.h)
++				surface.setPixel(x, y + i, white);
++		}
++	}
+ }
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+@@ -89,15 +777,24 @@
+ #endif
+ 
+ Common::SharedPtr<Modifier> SparkleModifier::shallowClone() const {
+-	return Common::SharedPtr<Modifier>(new SparkleModifier(*this));
++	Common::SharedPtr<SparkleModifier> copy(new SparkleModifier(*this));
++	copy->_timer.reset();
++	copy->_runtime = nullptr;
++	copy->_maskReady = false;
++	copy->_maskPoints.clear();
++	for (Particle &particle : copy->_particles)
++		particle = Particle();
++	return copy;
+ }
+ 
+ const char *SparkleModifier::getDefaultName() const {
+-	return "Sparkle Modifier"; // ???
++	return "Sparkle Modifier";
+ }
+ 
+ FTTSPlugIn::FTTSPlugIn()
+-	: _motionModifierFactory(this)
++	: _rubberBandFactory(this)
++	, _alienWriterFactory(this)
++	, _motionModifierFactory(this)
+ 	, _sparkleModifierFactory(this) {
+ }
+ 
+@@ -105,6 +802,8 @@
+ }
+ 
+ void FTTSPlugIn::registerModifiers(IPlugInModifierRegistrar *registrar) const {
++	registrar->registerPlugInModifier("RubberBandMod", &_rubberBandFactory);
++	registrar->registerPlugInModifier("AlienWriter", &_alienWriterFactory);
+ 	registrar->registerPlugInModifier("Motion", &_motionModifierFactory);
+ 	registrar->registerPlugInModifier("Sparkle", &_sparkleModifierFactory);
+ }
+--- a/engines/mtropolis/plugin/ftts.h
++++ b/engines/mtropolis/plugin/ftts.h
+@@ -31,6 +31,43 @@
+ 
+ namespace FTTS {
+ 
++class RubberBandModifier : public Modifier, public IPostEffect {
++public:
++	~RubberBandModifier();
++	bool load(const PlugInModifierLoaderContext &context, const Data::FTTS::RubberBandModifier &data) { return true; }
++	bool respondsToEvent(const Event &evt) const override;
++	VThreadState consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
++	void disable(Runtime *runtime) override;
++	void renderPostEffect(Graphics::ManagedSurface &surface) const override;
++	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
++#ifdef MTROPOLIS_DEBUG_ENABLE
++	const char *debugGetTypeName() const override { return "Rubber Band"; }
++	void debugInspect(IDebugInspectionReport *report) const override { Modifier::debugInspect(report); }
++#endif
++private:
++	Runtime *_runtime = nullptr;
++	int32 _type = 0;
++	Common::SharedPtr<Modifier> shallowClone() const override;
++	const char *getDefaultName() const override { return "RubberBand"; }
++};
++
++class AlienWriterModifier : public Modifier {
++public:
++	bool load(const PlugInModifierLoaderContext &context, const Data::FTTS::AlienWriterModifier &data);
++	bool respondsToEvent(const Event &evt) const override;
++	VThreadState consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
++	void disable(Runtime *runtime) override {}
++#ifdef MTROPOLIS_DEBUG_ENABLE
++	const char *debugGetTypeName() const override { return "AlienWriter"; }
++	void debugInspect(IDebugInspectionReport *report) const override { Modifier::debugInspect(report); }
++#endif
++private:
++	Event _execute;
++	Common::Array<byte> _program;
++	Common::SharedPtr<Modifier> shallowClone() const override;
++	const char *getDefaultName() const override { return "AlienWriter"; }
++};
++
+ class MotionModifier : public Modifier {
+ public:
+ 	MotionModifier();
+@@ -42,6 +79,10 @@
+ 	VThreadState consumeMessage(Runtime *runtime, const Common::SharedPtr<MessageProperties> &msg) override;
+ 
+ 	void disable(Runtime *runtime) override;
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
++	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
++	void linkInternalReferences(ObjectLinkingScope *scope) override;
++	void visitInternalReferences(IStructuralReferenceVisitor *visitor) override;
+ 
+ #ifdef MTROPOLIS_DEBUG_ENABLE
+ 	const char *debugGetTypeName() const override { return "Motion Modifier"; }
+@@ -49,14 +90,33 @@
+ #endif
+ 
+ private:
++	void tick(Runtime *runtime);
++	VisualElement *getVisual();
++	Event _start, _stop;
++	MessengerSendSpec _completion;
++	Common::Point _dest;
++	bool _bySteps = false;
++	int32 _steps = 0, _frequency = 0;
++	double _rate = 0;
++	Common::SharedPtr<ScheduledEvent> _timer;
++	Common::Point _last;
++	double _x = 0, _y = 0;
++	int32 _remaining = 0;
++	uint64 _next = 0;
++
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
+ };
+ 
+-class SparkleModifier : public Modifier {
++class SparkleModifier : public Modifier, public IPostEffect {
+ public:
+ 	SparkleModifier();
+ 	~SparkleModifier();
++
++	bool useImageMask(const VisualElement *element, const Graphics::ManagedSurface &mask) override;
++	bool readAttribute(MiniscriptThread *thread, DynamicValue &result, const Common::String &attrib) override;
++	MiniscriptInstructionOutcome writeRefAttribute(MiniscriptThread *thread, DynamicValueWriteProxy &result, const Common::String &attrib) override;
++	void renderPostEffect(Graphics::ManagedSurface &surface) const override;
+ 
+ 	bool load(const PlugInModifierLoaderContext &context, const Data::FTTS::SparkleModifier &data);
+ 
+@@ -73,6 +133,21 @@
+ private:
+ 	Common::SharedPtr<Modifier> shallowClone() const override;
+ 	const char *getDefaultName() const override;
++	void tick(Runtime *runtime);
++
++	struct Particle {
++		Common::Point point;
++		int age = 0, radius = 0, hold = 0;
++	};
++	int32 *property(const Common::String &attrib);
++	Particle _particles[5];
++	int32 _mode = 0;
++	Common::Array<Common::Point> _maskPoints;
++	bool _maskReady = false;
++	Event _start, _stop;
++	int32 _rate = 0, _radiusMin = 0, _radiusMax = 0, _lifeMin = 0, _lifeMax = 0;
++	Runtime *_runtime = nullptr;
++	Common::SharedPtr<ScheduledEvent> _timer;
+ };
+ 
+ class FTTSPlugIn : public MTropolis::PlugIn {
+@@ -83,6 +158,8 @@
+ 	void registerModifiers(IPlugInModifierRegistrar *registrar) const override;
+ 
+ private:
++	PlugInModifierFactory<RubberBandModifier, Data::FTTS::RubberBandModifier> _rubberBandFactory;
++	PlugInModifierFactory<AlienWriterModifier, Data::FTTS::AlienWriterModifier> _alienWriterFactory;
+ 	PlugInModifierFactory<MotionModifier, Data::FTTS::MotionModifier> _motionModifierFactory;
+ 	PlugInModifierFactory<SparkleModifier, Data::FTTS::SparkleModifier> _sparkleModifierFactory;
+ };
+--- a/engines/mtropolis/plugin/ftts_data.cpp
++++ b/engines/mtropolis/plugin/ftts_data.cpp
+@@ -27,17 +27,42 @@
+ 
+ namespace FTTS {
+ 
++DataReadErrorCode RubberBandModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
++	if (prefix.plugInRevision != 0 || prefix.subObjectSize != 0)
++		return kDataReadErrorUnsupportedRevision;
++	return kDataReadErrorNone;
++}
++
++DataReadErrorCode AlienWriterModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
++	if (prefix.plugInRevision != 1 || reader.getDataFormat() != kDataFormatWindows)
++		return kDataReadErrorUnsupportedRevision;
++
++	// Revision 1 wraps the ACod block in tagged events, compiler
++	// settings and a fixed trailer identifying the language and executor.
++	uint16 version;
++	uint32 length;
++	if (!reader.readU16(version) || version != 2 || !execute.load(reader) || !stop.load(reader) ||
++			!reader.skip(26) || !reader.readU32(length) || length < 24 || length > 65535 ||
++			prefix.subObjectSize != length + 107)
++		return kDataReadErrorReadFailed;
++
++	program.resize(length);
++	if (!reader.read(&program[0], length) || !reader.skip(55))
++		return kDataReadErrorReadFailed;
++	return kDataReadErrorNone;
++}
++
+ DataReadErrorCode MotionModifier::load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) {
+ 	if (prefix.plugInRevision != 0)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+-	if (!unknown1Event.load(reader) || !unknown2Event.load(reader) || !unknown3Point.load(reader) || !unknown4Bool.load(reader) || !unknown5Point.load(reader))
++	if (!start.load(reader) || !stop.load(reader) || !dest.load(reader) || !bySteps.load(reader) || !savedDelta.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+-	if (!unknown6Int.load(reader) || !unknown7Float.load(reader) || !unknown8Int.load(reader) || !unknown9Event.load(reader) || !unknown10Label.load(reader))
++	if (!steps.load(reader) || !rate.load(reader) || !frequency.load(reader) || !arrived.load(reader) || !receiver.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+-	if (!unknown11Null.load(reader) || !unknown12Int.load(reader))
++	if (!payload.load(reader) || !flags.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+ 	return kDataReadErrorNone;
+@@ -47,10 +72,10 @@
+ 	if (prefix.plugInRevision != 0)
+ 		return kDataReadErrorUnsupportedRevision;
+ 
+-	if (!unknown1Event.load(reader) || !unknown2Event.load(reader) || !unknown3Int.load(reader) || !unknown4Int.load(reader) || !unknown5Int.load(reader))
++	if (!start.load(reader) || !stop.load(reader) || !mode.load(reader) || !rate.load(reader) || !radiusMin.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+-	if (!unknown6Int.load(reader) || !unknown7Int.load(reader) || !unknown8Int.load(reader))
++	if (!radiusMax.load(reader) || !lifeMin.load(reader) || !lifeMax.load(reader))
+ 		return kDataReadErrorReadFailed;
+ 
+ 	return kDataReadErrorNone;
+--- a/engines/mtropolis/plugin/ftts_data.h
++++ b/engines/mtropolis/plugin/ftts_data.h
+@@ -33,34 +33,48 @@
+ // Known Fairy Tale: A True Story - Activity Center custom modifiers:
+ // - Motion
+ // - Sparkle
++// - AlienWriter
++// - RubberBandMod
++
++struct RubberBandModifier : public PlugInModifierData {
++protected:
++	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
++};
++
++struct AlienWriterModifier : public PlugInModifierData {
++	PlugInTypeTaggedValue execute, stop;
++	Common::Array<byte> program;
++protected:
++	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
++};
+ 
+ 
+ struct MotionModifier : public PlugInModifierData {
+-	PlugInTypeTaggedValue unknown1Event;
+-	PlugInTypeTaggedValue unknown2Event;
+-	PlugInTypeTaggedValue unknown3Point;
+-	PlugInTypeTaggedValue unknown4Bool;
+-	PlugInTypeTaggedValue unknown5Point;
+-	PlugInTypeTaggedValue unknown6Int;
+-	PlugInTypeTaggedValue unknown7Float;
+-	PlugInTypeTaggedValue unknown8Int;
+-	PlugInTypeTaggedValue unknown9Event;
+-	PlugInTypeTaggedValue unknown10Label;
+-	PlugInTypeTaggedValue unknown11Null;
+-	PlugInTypeTaggedValue unknown12Int;
++	PlugInTypeTaggedValue start;
++	PlugInTypeTaggedValue stop;
++	PlugInTypeTaggedValue dest;
++	PlugInTypeTaggedValue bySteps;
++	PlugInTypeTaggedValue savedDelta;
++	PlugInTypeTaggedValue steps;
++	PlugInTypeTaggedValue rate;
++	PlugInTypeTaggedValue frequency;
++	PlugInTypeTaggedValue arrived;
++	PlugInTypeTaggedValue receiver;
++	PlugInTypeTaggedValue payload;
++	PlugInTypeTaggedValue flags;
+ protected:
+ 	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
+ };
+ 
+ struct SparkleModifier : public PlugInModifierData {
+-	PlugInTypeTaggedValue unknown1Event;
+-	PlugInTypeTaggedValue unknown2Event;
+-	PlugInTypeTaggedValue unknown3Int;
+-	PlugInTypeTaggedValue unknown4Int;
+-	PlugInTypeTaggedValue unknown5Int;
+-	PlugInTypeTaggedValue unknown6Int;
+-	PlugInTypeTaggedValue unknown7Int;
+-	PlugInTypeTaggedValue unknown8Int;
++	PlugInTypeTaggedValue start;
++	PlugInTypeTaggedValue stop;
++	PlugInTypeTaggedValue mode;
++	PlugInTypeTaggedValue rate;
++	PlugInTypeTaggedValue radiusMin;
++	PlugInTypeTaggedValue radiusMax;
++	PlugInTypeTaggedValue lifeMin;
++	PlugInTypeTaggedValue lifeMax;
+ protected:
+ 	DataReadErrorCode load(PlugIn &plugIn, const PlugInModifier &prefix, DataReader &reader) override;
+ };
